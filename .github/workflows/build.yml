@@ -66,7 +66,7 @@ jobs:
             codesign --force --deep --sign - "$b"      # ad-hoc signature (needed on Apple Silicon)
             lipo -info "$b/Contents/MacOS/"* || true
           done
-          cp packaging/LEGGIMI-mac.txt "$D/"
+          cp packaging/README-macOS.txt "$D/"
           for f in $EXTRA_FILES; do cp "$f" "$D/"; done
           ditto -c -k --sequesterRsrc --keepParent "$D" "dist/${SLUG}-${VERSION}-macOS.zip"
 
@@ -78,7 +78,7 @@ jobs:
           mkdir -p "$D"
           cp -R "$A/VST3/$PRODUCT.vst3" "$D/"
           cp "$A/Standalone/$PRODUCT.exe" "$D/"
-          cp packaging/LEGGIMI-windows.txt "$D/"
+          cp packaging/README-Windows.txt "$D/"
           for f in $EXTRA_FILES; do cp "$f" "$D/"; done
           cd dist && 7z a -tzip "${SLUG}-${VERSION}-Windows.zip" "$PRODUCT"
 
@@ -104,4 +104,4 @@ jobs:
           ls -l dist
           gh release create "$GITHUB_REF_NAME" dist/*.zip --repo "$GITHUB_REPOSITORY" \
             --title "$PRODUCT $GITHUB_REF_NAME" \
-            --notes "Scarica lo zip per il tuo sistema (macOS universale Intel + Apple Silicon, oppure Windows 64 bit). Le istruzioni di installazione sono nel file LEGGIMI dentro lo zip."
+            --notes "Download the zip for your system (macOS universal Intel + Apple Silicon, or Windows 64-bit). Installation steps are in the README file inside the zip."

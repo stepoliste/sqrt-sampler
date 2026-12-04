@@ -2,147 +2,147 @@
 
 ## Download
 
-Gli zip pronti da installare (macOS universale Intel + Apple Silicon, Windows 64 bit) sono nella pagina
-**Releases** di questa repo. Ogni push su `main` ricompila tutto (tab **Actions**); per una nuova release basta
-creare un tag `vX.Y.Z` (es. `git tag v1.0.0 && git push --tags`). Istruzioni di installazione nel file LEGGIMI dentro lo zip.
+Ready-to-install zips (macOS universal Intel + Apple Silicon, Windows 64-bit) are on this repository's
+**Releases** page. Every push to `main` rebuilds everything (**Actions** tab); to publish a new release just
+push a tag `vX.Y.Z` (e.g. `git tag v1.0.0 && git push --tags`). Installation steps are in the README file inside the zip.
 
+Amiga-style sampler for JUCE (AU / VST3 / Standalone). The main goal is to run inside a plugin an emulation of the
+**Paula** audio chip (Amiga 500 / 1200) that is as faithful as possible, with new features built "on top" of the chip,
+i.e. using the same means an Amiga program would have had: registers, DMA, audio interrupts, the Copper and a software
+mixer in chip RAM.
 
-Campionatore in stile Amiga per JUCE (AU / VST3 / Standalone). L'obiettivo principale è far girare dentro un plugin
-un'emulazione il più possibile fedele del chip audio **Paula** (Amiga 500 / 1200), con funzioni nuove costruite
-"sopra" il chip, cioè usando gli stessi mezzi che avrebbe avuto un programma Amiga: registri, DMA, interrupt audio,
-Copper e un mixer software in chip RAM.
+The interface is in the 1-bit classic Macintosh style (black and white, Chicago font), like SQRT machine: see
+section 6.
 
-L'interfaccia è in stile Macintosh classico a 1 bit (bianco e nero, font Chicago), come Sqrt machine: vedi
-la sezione 6.
+**Version 0.8**: in Chop, **double-clicking** the waveform adds a chop and double-clicking a line deletes it
+(in Auto, Regular and Manual); below the panels there is **GENERATE**, a step sequencer of chops that opens and closes
+(closed by default), switches on and off, generates the sequence from the chops with a **TEMPERATURE** (how chaotic it
+is), randomises pitch, stretch and reverse per step, and can then be edited by hand. See "Generate" in section 4.
 
-**Versione 0.8**: in Chop il **doppio clic** sull'onda aggiunge un chop e il doppio clic su una linea lo elimina
-(in Auto, Regular e Manual); sotto i pannelli c'è **GENERATE**, un sequencer di chop a passi che si apre e si chiude
-(chiuso di default), si accende e si spegne, genera la sequenza dai chop con una **TEMPERATURE** (quanto è caotica),
-randomizza pitch, stretch e reverse per ogni passo, e poi si può modificare a mano. Vedi "Generate" nella sezione 4.
-
-**Versione 0.7**: la modalità *Trigger* si chiama **Chop**; ogni chop ha un inizio e una **fine (END)** trascinabili
-(anche in Auto); 1 voce di default; il campione iniziale è un **break di batteria** sintetizzato; caricamenti e
-modifiche dei chop arrivano all'undo della DAW (in Live, cmd Z dopo aver sostituito il plugin riporta l'ultima
-configurazione, non il campione iniziale); il tasto REVERSE sopra la waveform è stato tolto (resta nel pannello Play).
+**Version 0.7**: the *Trigger* mode is now called **Chop**; every chop has a draggable start and **end (END)**
+(also in Auto); 1 voice by default; the initial sample is a synthesised **drum break**; sample loads and chop
+edits reach the DAW's undo (in Live, cmd Z after replacing the plugin brings back the last configuration, not the
+initial sample); the REVERSE button above the waveform was removed (it stays in the Play panel).
 
 ```
-file audio ──► "campionatore Amiga": frequenza = periodo Paula (12 scelte), filtro d'ingresso, 8 bit PCM, bit reduction
-                         │  chip RAM (2 MB) con il campione a 8 bit con segno
-MIDI ──► "CPU": tick 50 Hz (volume 0..64, periodi ProTracker), Copper (volume per riga video),
-         interrupt audio per blocco DMA (loop, slice, segmenti di stretch, buffer dei grani)
+audio file ──► "Amiga sampler": rate = Paula period (12 choices), input filter, 8-bit PCM, bit reduction
+                         │  chip RAM (2 MB) holding the signed 8-bit sample
+MIDI ──► "CPU": 50 Hz tick (volume 0..64, ProTracker periods), Copper (volume per video line),
+         audio interrupt per DMA block (loop, slices, stretch segments, grain buffer)
                          │  AUDxLC / AUDxLEN / AUDxPER / AUDxVOL
-                Paula: 4 canali, macchina a stati del DMA a tempo di colour clock,
-                slot DMA per riga, volume PWM, hold di ordine zero (minBLEP)
-                         │  per voce: filtro passa-basso stile Akai S950
-                mix mono: (sinistra + destra) / 2, come l'uscita RF / composita dell'Amiga
+                Paula: 4 channels, DMA state machine timed in colour clocks,
+                DMA slots per line, PWM volume, zero-order hold (minBLEP)
+                         │  per voice: Akai S950-style low-pass filter
+                mono mix: (left + right) / 2, like the Amiga's RF / composite output
                          │
-                stadio d'uscita A500 / A1200: RC passa-basso, filtro "LED", RC passa-alto  ──► out
+                A500 / A1200 output stage: RC low-pass, "LED" filter, RC high-pass  ──► out
 ```
 
-## Struttura
+## Structure
 
-| cartella | contenuto |
+| folder | contents |
 |---|---|
-| `src/amiga_tables.h` | clock PAL/NTSC, colour clock per riga, slot DMA, limiti dei periodi, tabella dei periodi di ProTracker (16 finetune × 36 note) |
-| `src/blep.*` | tabella minBLEP polifase (sinc finestrata → fase minima via cepstrum → gradino) |
-| `src/paula.*` | `PaulaChannel` (un canale: registri, DMA, interrupt, PWM) e `AmigaOutputStage` (filtri analogici) |
-| `src/amiga_sample.*` | conversione di un file qualsiasi in un campione Amiga a 8 bit, calcolo delle slice |
-| `src/s950_filter.h` | filtro per voce stile S950 |
-| `src/sampler_engine.*` | il "replayer": voci, tick, envelope, pitch, modalità Normal/Chop, time stretch Hard/Smooth/Grain, mix |
-| `src/chop_sequencer.*` | GENERATE: generazione della sequenza (temperature, pitch, stretch, reverse) e sequencer a tempo con la posizione dell'host |
-| `plugin/` | wrapper JUCE: parametri e stato (`PluginProcessor`), editor (`PluginEditor`), widget 1 bit (`RetroWidgets`), waveform (`WaveformView`), pannello GENERATE e griglia dei passi (`GenerateView`) |
-| `resources/` | font ChicagoFLF (pubblico dominio) |
-| `test/engine_test.cpp` | verifiche numeriche del modello (anche mono, voices, one shot, ping-pong, pulizia dello stretch a bassa velocità, note del sequencer, generazione ed eventi di GENERATE) + 5 render dimostrativi in WAV |
-| `test/plugin_check.cpp` | prova headless del plugin (audio, stretch live, grani, cursore, chop, inizio ed END dei chop col mouse, undo della DAW, stato, trascinamento di END / LOOP / S, doppio clic che aggiunge ed elimina chop, GENERATE: generazione, trasporto, modifiche nella griglia, undo, snapshot dell'editor) |
+| `src/amiga_tables.h` | PAL/NTSC clocks, colour clocks per line, DMA slots, period limits, ProTracker period table (16 finetunes × 36 notes) |
+| `src/blep.*` | polyphase minBLEP table (windowed sinc → minimum phase via cepstrum → step) |
+| `src/paula.*` | `PaulaChannel` (one channel: registers, DMA, interrupt, PWM) and `AmigaOutputStage` (analog filters) |
+| `src/amiga_sample.*` | conversion of any file into an 8-bit Amiga sample, slice computation |
+| `src/s950_filter.h` | S950-style per-voice filter |
+| `src/sampler_engine.*` | the "replayer": voices, tick, envelope, pitch, Normal/Chop modes, Hard/Smooth/Grain time stretch, mix |
+| `src/chop_sequencer.*` | GENERATE: sequence generation (temperature, pitch, stretch, reverse) and tempo-synced sequencer following the host position |
+| `plugin/` | JUCE wrapper: parameters and state (`PluginProcessor`), editor (`PluginEditor`), 1-bit widgets (`RetroWidgets`), waveform (`WaveformView`), GENERATE panel and step grid (`GenerateView`) |
+| `resources/` | ChicagoFLF font (public domain) |
+| `test/engine_test.cpp` | numerical checks of the model (also mono, voices, one shot, ping-pong, low-speed stretch cleanliness, sequencer notes, GENERATE generation and events) + 5 demo renders as WAV |
+| `test/plugin_check.cpp` | headless plugin test (audio, live stretch, grains, cursor, chops, chop start and END with the mouse, DAW undo, state, dragging END / LOOP / S, double-click adding and deleting chops, GENERATE: generation, transport, grid edits, undo, editor snapshots) |
 
-Il DSP in `src/` è C++17 puro, senza JUCE: si può testare e riusare da solo.
+The DSP in `src/` is pure C++17 without JUCE: it can be tested and reused on its own.
 
-## 1. Paula: il canale audio a tempo di colour clock
+## 1. Paula: the audio channel in colour clocks
 
-Nella seconda versione il canale è stato riscritto per seguire la **macchina a stati audio** dell'Amiga Hardware
-Reference Manual, così come la implementa WinUAE (l'emulatore cycle-exact di riferimento). Il tempo interno non è
-più "un campione ogni `periodo`", ma è contato in **colour clock** (CCK, 3 546 895 Hz PAL / 3 579 545 Hz NTSC).
+In the second version the channel was rewritten to follow the Amiga Hardware Reference Manual's **audio state
+machine**, as implemented by WinUAE (the reference cycle-exact emulator). Internal time is no longer "one sample every
+`period`", it is counted in **colour clocks** (CCK, 3 546 895 Hz PAL / 3 579 545 Hz NTSC).
 
-| stato | cosa succede |
+| state | what happens |
 |---|---|
-| 000 idle | si accende il DMA: richiesta di una parola con ricarica del puntatore da `AUDxLC` |
-| 001 prima parola | arriva nello slot DMA del canale: contatore LEN −1, **interrupt audio**, nuova richiesta |
-| 101 seconda parola | sovrascrive il registro di holding: **la prima parola dopo l'avvio del DMA non suona mai**. Parte l'uscita, riparte il contatore PWM del volume |
-| 010 byte alto | dura `periodo` CCK |
-| 011 byte basso | dura `periodo` CCK; alla fine l'holding passa al buffer d'uscita e si chiede la parola successiva |
+| 000 idle | DMA is switched on: request for a word, with the pointer reloaded from `AUDxLC` |
+| 001 first word | arrives in the channel's DMA slot: LEN counter −1, **audio interrupt**, new request |
+| 101 second word | overwrites the holding register: **the first word after DMA start is never played**. Output starts, the volume PWM counter restarts |
+| 010 high byte | lasts `period` CCK |
+| 011 low byte | lasts `period` CCK; at the end the holding register moves to the output buffer and the next word is requested |
 
-Comportamenti che ne derivano e che ora sono riprodotti:
+Resulting behaviours that are now reproduced:
 
-- **Slot DMA per riga video**: ogni canale riceve al massimo una parola per riga (227 CCK in PAL, 227.5 in NTSC),
-  nel suo slot fisso (orizzontale 0x0F, 0x11, 0x13, 0x15). Una nota parte quindi con 1–2 righe di ritardo
-  (64–128 µs), come sul chip.
-- **Starvation sotto il periodo ~114**: se il byte basso finisce prima che lo slot abbia consegnato la parola nuova,
-  Paula **risuona la parola vecchia**. È per questo che il limite pratico è 113/114: qui il periodo minimo accettato
-  è 64 (come i registri reali), e sotto 114 si sente la ripetizione vera, invece di un limite artificiale.
-- **Prima parola scartata**: il motore lo compensa come facevano i player (puntatore −1 parola, lunghezza +1), così il
-  campione suona intero; ma un `AUDxLEN` scritto "a mano" si comporta come sul chip.
-- **Doppio buffer di `AUDxLC`/`AUDxLEN`**: i registri vengono ricaricati quando il contatore LEN si esaurisce; in quel
-  momento scatta l'interrupt e la CPU scrive il blocco *successivo*. Loop, campioni oltre 128 KB (catene di blocchi
-  da 65535 parole), slice, segmenti di stretch e buffer dei grani usano tutti questo meccanismo.
-- **Periodo** letto a ogni campione: un `AUDxPER` nuovo vale dal campione successivo.
-- **Volume in PWM, come l'hardware**: in ogni finestra di 64 CCK il DAC emette il campione finché il contatore a 6 bit
-  è sotto `AUDxVOL`, poi 0. **Ogni fronte del PWM viene generato** (portante a ~55 kHz, poi band-limitata), e il
-  contatore riparte all'inizio dell'uscita. La media misurata a volume 21/64 è 0.2563, esattamente 21/64 × ampiezza.
-- **DMA spento**: il canale finisce la parola che sta suonando, poi va in idle e il DAC **tiene l'ultimo valore**.
-  Riaccendere il DMA durante la riproduzione riparte dalla parola corrente, come sul chip.
-- **Hold di ordine zero, nessuna interpolazione**: ogni byte resta fermo per esattamente `periodo` CCK. È da qui che
-  viene il suono Amiga: le immagini della frequenza di campionamento cadono dentro la banda udibile.
+- **DMA slots per video line**: each channel gets at most one word per line (227 CCK in PAL, 227.5 in NTSC),
+  in its fixed slot (horizontal 0x0F, 0x11, 0x13, 0x15). A note therefore starts 1–2 lines late
+  (64–128 µs), as on the chip.
+- **Starvation below period ~114**: if the low byte ends before the slot has delivered the new word,
+  Paula **replays the old word**. This is why the practical limit is 113/114: here the minimum accepted period
+  is 64 (like the real registers), and below 114 you hear the real repetition instead of an artificial limit.
+- **Discarded first word**: the engine compensates as players did (pointer −1 word, length +1), so the
+  sample plays in full; but an `AUDxLEN` written "by hand" behaves as on the chip.
+- **Double-buffered `AUDxLC`/`AUDxLEN`**: the registers are reloaded when the LEN counter runs out; at that
+  moment the interrupt fires and the CPU writes the *next* block. Loops, samples over 128 KB (chains of 65535-word
+  blocks), slices, stretch segments and the grain buffer all use this mechanism.
+- **Period** read on every sample: a new `AUDxPER` applies from the next sample.
+- **PWM volume, like the hardware**: in every 64-CCK window the DAC outputs the sample while the 6-bit counter
+  is below `AUDxVOL`, then 0. **Every PWM edge is generated** (carrier at ~55 kHz, then band-limited), and the
+  counter restarts when output starts. The measured mean at volume 21/64 is 0.2563, exactly 21/64 × amplitude.
+- **DMA off**: the channel finishes the word it is playing, then goes idle and the DAC **holds the last value**.
+  Switching DMA back on during playback restarts from the current word, as on the chip.
+- **Zero-order hold, no interpolation**: every byte stays exactly `period` CCK. This is where the Amiga sound
+  comes from: the images of the sampling rate fall inside the audible band.
 
-### minBLEP invece di "tenere il campione" alla frequenza dell'host
+### minBLEP instead of "holding the sample" at the host rate
 
-Ogni gradino (cambio di campione e ogni fronte del PWM) viene messo nel suo istante esatto, a frazioni di campione
-dell'host, con un gradino a banda limitata a fase minima (16 zero-crossing, 64× sovracampionato). Il risultato è la
-scala analogica vera, tagliata solo sopra la Nyquist dell'host, con latenza zero.
+Every step (sample change and every PWM edge) is placed at its exact instant, at sub-sample positions of the host,
+with a minimum-phase band-limited step (16 zero crossings, 64× oversampled). The result is the true analog staircase,
+cut only above the host's Nyquist, with zero latency.
 
-Verifiche in `engine_test`:
+Checks in `engine_test`:
 
-| prova | risultato | atteso |
+| test | result | expected |
 |---|---|---|
-| frequenza di una nota al periodo 428, ciclo di 32 byte | 258.977 Hz | 258.973 Hz |
-| immagine ZOH a 15 538 Hz | −23.53 dB | −23.52 dB |
-| immagine ZOH a 17 610 Hz | −24.61 dB | −24.61 dB |
-| immagine che si ripiegherebbe a 15.9 kHz | −118.2 dB | (−29.8 dB senza band-limiting) |
-| volume PWM 21/64, media | 0.2563 | 0.2563 |
-| parole ripetute in 0.1 s: periodo 114 / 113 / 100 | 0 / 7 / 211 | 0 / >0 / molte |
-| A500 + LED a 1 kHz e 3.09 kHz | −0.39 / −5.28 dB | −0.39 / −5.33 dB (circuito) |
+| frequency of a note at period 428, 32-byte cycle | 258.977 Hz | 258.973 Hz |
+| ZOH image at 15 538 Hz | −23.53 dB | −23.52 dB |
+| ZOH image at 17 610 Hz | −24.61 dB | −24.61 dB |
+| image that would fold to 15.9 kHz | −118.2 dB | (−29.8 dB without band-limiting) |
+| PWM volume 21/64, mean | 0.2563 | 0.2563 |
+| repeated words in 0.1 s: period 114 / 113 / 100 | 0 / 7 / 211 | 0 / >0 / many |
+| A500 + LED at 1 kHz and 3.09 kHz | −0.39 / −5.28 dB | −0.39 / −5.33 dB (circuit) |
 
-### Ottimizzazione
+### Optimisation
 
-Generare ogni fronte del PWM costava caro (sulla macchina Linux il primo prototipo saliva a ~2.6% di un core). La tabella minBLEP è stata
-riorganizzata in fasi contigue con interpolazione lineare fra due fasi, così l'aggiunta di un gradino è un ciclo
-vettorizzabile; il DSP è compilato con `-O3`. Il rendering procede a eventi (fine campione, slot DMA, fronte PWM),
-senza lavoro per i CCK in cui non succede niente. Risultato per 4 canali attivi con PWM, filtro S950 e stadio d'uscita (render dimostrativi di `engine_test`):
-**0.7–0.85% di un core** sulla macchina Linux di sviluppo (versione 0.4), **0.85–1.6%** sul MacBook Pro (Intel i7-9750H, versione 0.3).
+Generating every PWM edge was expensive (on the Linux machine the first prototype reached ~2.6% of a core). The minBLEP
+table was reorganised into contiguous phases with linear interpolation between two phases, so adding a step is a
+vectorisable loop; the DSP is compiled with `-O3`. Rendering is event-driven (end of sample, DMA slot, PWM edge),
+with no work for CCKs in which nothing happens. Result for 4 active channels with PWM, S950 filter and output stage
+(`engine_test` demo renders): **0.7–0.85% of a core** on the Linux development machine (version 0.4), **0.85–1.6%**
+on a MacBook Pro (Intel i7-9750H, version 0.3).
 
-## 2. Lo stadio d'uscita A500 / A1200
+## 2. The A500 / A1200 output stage
 
-Valori presi dagli schemi (A500 rev 6A, A1200 rev 1D4), gli stessi usati da pt2-clone:
+Values taken from the schematics (A500 rev 6A, A1200 rev 1D4), the same ones used by pt2-clone:
 
-| stadio | A500 | A1200 |
+| stage | A500 | A1200 |
 |---|---|---|
-| RC passa-basso fisso | 360 Ω, 0.1 µF → 4421 Hz | 680 Ω, 6800 pF → 34.4 kHz |
-| filtro "LED" Sallen-Key 2 poli | R1=R2=10 kΩ, C1=6800 pF, C2=3900 pF → 3090.5 Hz, Q 0.660 | uguale |
-| RC passa-alto | 1390 Ω, 22.33 µF → 5.13 Hz | 1360 Ω, 22 µF → 5.32 Hz |
+| fixed RC low-pass | 360 Ω, 0.1 µF → 4421 Hz | 680 Ω, 6800 pF → 34.4 kHz |
+| 2-pole Sallen-Key "LED" filter | R1=R2=10 kΩ, C1=6800 pF, C2=3900 pF → 3090.5 Hz, Q 0.660 | same |
+| RC high-pass | 1390 Ω, 22.33 µF → 5.13 Hz | 1360 Ω, 22 µF → 5.32 Hz |
 
-Gli RC usano l'invarianza dell'impulso (costante di tempo esatta), il Sallen-Key la bilineare con pre-warping.
-Il **LED** si commuta dal vivo: il filtro continua a girare e si sceglie l'uscita, come il JFET dell'hardware.
-Sull'A1200 il passa-basso a 34.4 kHz viene applicato solo quando l'host gira a 88.2 kHz o più.
+The RCs use impulse invariance (exact time constant), the Sallen-Key the bilinear transform with pre-warping.
+The **LED** switches live: the filter keeps running and the output is selected, like the hardware's JFET.
+On the A1200 the 34.4 kHz low-pass is only applied when the host runs at 88.2 kHz or more.
 
-## 3. Il campione: frequenza, bit e codec
+## 3. The sample: rate, bits and codec
 
-La conversione avviene dove avveniva su Amiga, cioè **sul campione in memoria**, prima di Paula.
+Conversion happens where it happened on the Amiga, i.e. **on the sample in memory**, before Paula.
 
-- **Solo PCM a 8 bit con segno** (il codec Fibonacci è stato tolto).
-- **Sampling rate** (*RATE Hz*, un riquadro numerico come BITS e ROOT): 12 scelte, ognuna è una nota di ProTracker,
-  quindi un periodo Paula intero (frequenza = clock PAL / periodo). Cambiarla mentre suona non stona più le note:
-  il campione nuovo prende il posto del vecchio alla stessa posizione e la voce passa al periodo della sua nota.
+- **Signed 8-bit PCM only** (the Fibonacci codec was removed).
+- **Sampling rate** (*RATE Hz*, a number box like BITS and ROOT): 12 choices, each one a ProTracker note,
+  hence an integer Paula period (rate = PAL clock / period). Changing it while playing no longer detunes notes:
+  the new sample replaces the old one at the same position and the voice moves to its note's period.
 
-  | nota | Hz | periodo |
+  | note | Hz | period |
   |---|---|---|
   | C-1 | 4 144 | 856 |
   | F-1 | 5 542 | 640 |
@@ -157,364 +157,365 @@ La conversione avviene dove avveniva su Amiga, cioè **sul campione in memoria**
   | A-3 | 27 928 | 127 |
   | B-3 | 31 388 | 113 |
 
-  Più alta la frequenza, meno note restano sopra la root prima del B-3 (periodo 113): è lo stesso compromesso di allora.
-- **Input filter**: *Clean* (sinc finestrata) o *Raw* (nessun anti-alias, come i campionatori economici su porta parallela).
-- **Normalize** sempre attivo (non è più una scelta), poi **Bits** 1..8: troncamento in complemento a due (shift aritmetico del 68000, arrotonda verso −∞).
-- Come in ProTracker la prima parola del campione è zero. Lunghezza massima 2 MB − 4 KB (tutta la chip RAM di un A1200
-  meno lo spazio per il mixer dei grani). La conversione gira sul thread dei messaggi; il thread audio prende il nuovo
-  campione in modo lock-free.
+  The higher the rate, the fewer notes remain above the root before B-3 (period 113): the same trade-off as back then.
+- **Input filter**: *Clean* (windowed sinc) or *Raw* (no anti-aliasing, like cheap parallel-port samplers).
+- **Normalize** always on (no longer an option), then **Bits** 1..8: two's-complement truncation (68000 arithmetic shift, rounds towards −∞).
+- As in ProTracker the first word of the sample is zero. Maximum length 2 MB − 4 KB (all of an A1200's chip RAM
+  minus the space for the grain mixer). Conversion runs on the message thread; the audio thread picks up the new
+  sample lock-free.
 
-## 4. Modalità di riproduzione
+## 4. Playback modes
 
 ### Normal
 
-Il campione suona dalla posizione **Start** con loop opzionale (**Loop start** / **Loop end**), pitch dalla tabella
-di ProTracker.
+The sample plays from the **Start** position with an optional loop (**Loop start** / **Loop end**), pitch from the
+ProTracker table.
 
-- **Ping-pong**: il loop va avanti e poi indietro. Paula sa leggere la memoria solo in avanti, quindi il motore
-  tiene in chip RAM una **copia rovesciata** del campione e, alla fine del loop, l'interrupt punta il blocco DMA
-  successivo sulla copia (dalla fine del loop all'inizio), poi di nuovo sull'originale. Nessun salto: si sente
-  l'inversione e basta. Funziona finché il campione occupa al massimo metà della chip RAM (circa 1 MB).
-- **Reverse** (pannello Play): la nota suona all'indietro, dalla fine fino a
-  Start; con il loop acceso il loop gira all'indietro (con il ping-pong parte dalla fine del loop). Usa la stessa copia
-  rovesciata in chip RAM, quindi Paula legge sempre in avanti. Vale dalla nota successiva, anche in Chop (il chop
-  all'indietro, dalla sua END al suo inizio) e con lo stretch (il cursore scende invece di salire).
+- **Ping-pong**: the loop goes forward and then backward. Paula can only read memory forwards, so the engine
+  keeps a **reversed copy** of the sample in chip RAM and, at the end of the loop, the interrupt points the next DMA
+  block at the copy (from the loop end to the loop start), then at the original again. No jump: you only hear
+  the reversal. It works as long as the sample takes at most half the chip RAM (about 1 MB).
+- **Reverse** (Play panel): the note plays backwards, from the end down to
+  Start; with the loop on, the loop runs backwards (with ping-pong it starts from the loop end). It uses the same
+  reversed copy in chip RAM, so Paula always reads forwards. It applies from the next note, also in Chop (the chop
+  backwards, from its END to its start) and with stretch (the cursor moves down instead of up).
 
-### Gate / One shot (pannello Amp Env, "NOTE")
+### Gate / One shot (Amp Env panel, "NOTE")
 
-- **Gate**: la nota suona finché il tasto è premuto, poi parte il release.
-- **One shot**: il note off viene ignorato e suona **tutto il campione** (in Normal, da Start alla fine) o **tutto il
-  chop** (in Chop, fino alla sua END), poi la voce si spegne da sola. Il loop viene ignorato, altrimenti la nota non finirebbe mai.
+- **Gate**: the note plays while the key is held, then the release starts.
+- **One shot**: note off is ignored and **the whole sample** plays (in Normal, from Start to the end) or **the whole
+  chop** (in Chop, up to its END), then the voice stops by itself. The loop is ignored, otherwise the note would never end.
 
 ### Voices
 
-**Voices** 1..4 sceglie quanti canali di Paula possono usare le note (in Smooth al massimo 2, perché ogni nota usa
-una coppia di canali). Il default è **1**: un campionatore monofonico, ogni nota nuova ruba la precedente (come i
-chop di un break su un campionatore a pad).
+**Voices** 1..4 sets how many Paula channels notes can use (at most 2 in Smooth, because every note uses
+a pair of channels). The default is **1**: a monophonic sampler, every new note steals the previous one (like the
+chops of a break on a pad sampler).
 
-### Chop (ex Trigger)
+### Chop (formerly Trigger)
 
-Il campione viene diviso in chop; la nota *Root key* suona il chop 1, la nota sopra il chop 2 e così via, tutti
-alla frequenza di campionamento, spostata solo da **PITCH** (semitoni). Ogni chop è un blocco DMA. Tre modi di dividere
+The sample is split into chops; the *Root key* note plays chop 1, the note above chop 2 and so on, all
+at the sampling rate, shifted only by **PITCH** (semitones). Every chop is a DMA block. Three ways to split
 (*CHOP MODE*):
 
-- **Auto**: rilevamento dei colpi su finestre di ~4 ms. Un chop parte dove il segnale supera la **Threshold**
-  (in dBFS, regolabile da −60 a 0 dB, disegnata sulla waveform come linea tratteggiata e trascinabile). Il colpo
-  conta se il segnale era sceso almeno 6 dB sotto la soglia (inviluppo dei picchi con rilascio di 50 ms, così le note
-  basse non si spezzano fra un ciclo e l'altro), oppure se sopra la soglia l'energia fa un salto improvviso
-  (*Sensitivity*: più alta, salti più piccoli). Distanza minima 60 ms, massimo 64 chop. Le linee trovate si possono
-  poi **trascinare** come in Regular (restano in ordine). Cambiare *Threshold* o *Sensitivity* rifà il rilevamento
-  da capo (e toglie i chop aggiunti o eliminati a mano).
-- **Regular**: 8, 16 o 32 parti uguali. Le linee di inizio dei chop partono equidistanti ma si possono
-  trascinare (restano in ordine); cambiare *Steps* le rimette tutte equidistanti. Le posizioni vengono salvate nel
-  progetto.
-- **Manual**: marker messi a mano sulla waveform (trascinare sposta, clic destro cancella). I marker vengono salvati
-  nel progetto.
+- **Auto**: hit detection on ~4 ms windows. A chop starts where the signal exceeds the **Threshold**
+  (in dBFS, adjustable from −60 to 0 dB, drawn on the waveform as a dashed line and draggable). A hit
+  counts if the signal had dropped at least 6 dB below the threshold (peak envelope with 50 ms release, so low
+  notes are not split between cycles), or if above the threshold the energy jumps suddenly
+  (*Sensitivity*: higher, smaller jumps). Minimum distance 60 ms, at most 64 chops. The detected lines can then
+  be **dragged** as in Regular (they stay in order). Changing *Threshold* or *Sensitivity* redoes the detection
+  from scratch (and removes chops added or deleted by hand).
+- **Regular**: 8, 16 or 32 equal parts. The chop start lines start evenly spaced but can be
+  dragged (they stay in order); changing *Steps* spaces them evenly again. Positions are saved in the
+  project.
+- **Manual**: markers placed by hand on the waveform (drag to move, right-click to delete). Markers are saved
+  in the project.
 
-**Aggiungere ed eliminare chop** (tutti e tre i modi): **doppio clic sull'onda** aggiunge un chop in quel punto (il
-chop che viene diviso passa le sue impostazioni Single a quello nuovo, che viene selezionato); **doppio clic su una
-linea** elimina quel chop (resta almeno un chop; in Manual il chop 1 parte sempre dall'inizio del campione). Anche il
-clic destro su una linea la elimina. Il doppio clic sopra l'onda (nella fascia dei numeri) mostra di nuovo tutto il
-campione.
+**Adding and deleting chops** (all three modes): **double-click on the waveform** adds a chop at that point (the
+chop being split passes its Single settings to the new one, which gets selected); **double-click on a
+line** deletes that chop (at least one chop remains; in Manual chop 1 always starts at the beginning of the sample).
+Right-clicking a line also deletes it. Double-clicking above the waveform (in the numbers band) shows the whole
+sample again.
 
-**Fine del chop (END)**: in tutti e tre i modi un chop finisce di default dove inizia il successivo. Il chop
-selezionato (clic sull'onda: fascia tratteggiata sopra e sotto, numero in negativo, *CHOP n* nella riga di stato) ha
-la bandierina **END** sopra l'onda, appesa a sinistra della sua linea: trascinandola si accorcia il chop (o lo si
-allunga oltre l'inizio del successivo, fino alla fine del campione). Una END spostata è in negativo, con una linea
-tratteggiata sull'onda (che si può afferrare anche lì); doppio clic sulla bandierina la riporta al chop successivo.
-In Gate la nota si ferma alla END, in One shot suona fino alla END; al contrario parte dalla END e scende fino
-all'inizio. Le END vengono salvate nel progetto, separate per Auto, Regular e Manual; cambiare *Steps* azzera quelle di
-Regular, una nuova soglia quelle di Auto, un campione nuovo tutte.
+**Chop end (END)**: in all three modes a chop ends by default where the next one starts. The
+selected chop (click on the waveform: dashed band above and below, number inverted, *CHOP n* in the status line) has
+the **END** flag above the waveform, hanging to the left of its line: dragging it shortens the chop (or
+lengthens it past the start of the next one, up to the end of the sample). A moved END is inverted, with a dashed
+line on the waveform (which can also be grabbed there); double-clicking the flag brings it back to the next chop.
+In Gate the note stops at the END, in One shot it plays up to the END; reversed it starts from the END and goes down
+to the start. ENDs are saved in the project, separately for Auto, Regular and Manual; changing *Steps* resets the
+Regular ones, a new threshold the Auto ones, a new sample all of them.
 
-**Affect** (pannello Chops, prima di *Chop mode*):
+**Affect** (Chops panel, before *Chop mode*):
 
-- **Group**: come prima, PITCH, REVERSE, STRETCH, SPEED e LENGTH valgono per tutti i chop.
-- **Single**: ogni chop ha i suoi PITCH, REVERSE, STRETCH, SPEED e LENGTH. Un clic su un chop nella waveform lo
-  seleziona (*CHOP n (SINGLE)* nella riga di stato) e le manopole mostrano e modificano quel chop; gli altri tengono
-  i loro valori. I chop nuovi partono dai valori del gruppo;
-  tornando a Group le manopole riprendono i valori del gruppo. Tutto viene salvato nel progetto.
+- **Group**: as before, PITCH, REVERSE, STRETCH, SPEED and LENGTH apply to all chops.
+- **Single**: every chop has its own PITCH, REVERSE, STRETCH, SPEED and LENGTH. Clicking a chop in the waveform
+  selects it (*CHOP n (SINGLE)* in the status line) and the knobs show and edit that chop; the others keep
+  their values. New chops start from the group values;
+  going back to Group the knobs show the group values again. Everything is saved in the project.
 
-### Generate (sequencer dei chop)
+### Generate (chop sequencer)
 
-Sotto i pannelli, il triangolo **GENERATE** apre e chiude un pannello (chiuso di default; aperto la finestra diventa
-più alta). È un sequencer a passi in stile "acid": una riga di passi, ognuno con le sue corsie, una sequenza che si
-genera con un tasto e poi si modifica a mano. Accendendolo (**ON**) il plugin passa in Chop se era in Normal, e il
-sequencer suona i chop con la stessa catena di sempre (Paula, envelope, stretch, filtro). Le note MIDI continuano a
-funzionare insieme.
+Below the panels, the **GENERATE** triangle opens and closes a panel (closed by default; when open the window gets
+taller). It is an "acid"-style step sequencer: one row of steps, each with its lanes, a sequence that is
+generated with a button and then edited by hand. Switching it on (**ON**) moves the plugin to Chop if it was in
+Normal, and the sequencer plays the chops through the usual chain (Paula, envelope, stretch, filter). MIDI notes
+keep working alongside.
 
-**Il tempo**: in una DAW il sequencer segue la posizione dell'host e suona solo con il trasporto in play (al loop o a
-un salto riparte dal punto giusto: il passo n cade sul beat n × RATE, la sequenza si ripete ogni STEPS passi). Nello
-standalone, o se l'host non dà una posizione, gira da solo al tempo dell'host (120 BPM se non c'è).
+**Timing**: in a DAW the sequencer follows the host position and only plays while the transport runs (on a loop or
+a jump it restarts from the right point: step n falls on beat n × RATE, the sequence repeats every STEPS steps). In
+the standalone, or if the host gives no position, it runs by itself at the host tempo (120 BPM if there is none).
 
-**La generazione**: a temperatura 0 la sequenza è il campione così com'era. Il plugin stima quanti beat dura il campione
-al tempo corrente (arrotondato a una potenza di 2: il break iniziale a 136 BPM = 16 beat = 4 battute), mette ogni chop
-sul passo più vicino al suo inizio e lo tiene finché comincia il successivo: suonata, la sequenza rifà il break.
-La **TEMPERATURE** aggiunge caos, sempre a partire da quella base:
+**Generation**: at temperature 0 the sequence is the sample as it was. The plugin estimates how many beats the sample
+lasts at the current tempo (rounded to a power of 2: the initial break at 136 BPM = 16 beats = 4 bars), puts every
+chop on the step closest to its start and holds it until the next one begins: played back, the sequence recreates the break.
+**TEMPERATURE** adds chaos, always starting from that base:
 
-- ripetizioni (un chop che riparte sul passo dopo: stutter),
-- altri chop al posto di quello giusto: vicini quando è bassa, uno qualsiasi quando è alta,
-- pause, e colpi in più al posto delle pause.
+- repeats (a chop retriggering on the next step: stutter),
+- other chops instead of the right one: nearby ones when it is low, any one when it is high,
+- rests, and extra hits instead of rests.
 
-Poi, per ogni passo che suona: **PITCH** è la probabilità di un altro pitch, entro **RANGE** semitoni (prima ottave,
-quinte e quarte, poi intervalli più piccoli); **STRETCH** la probabilità che quel passo suoni in time stretch, alla
-velocità **SPEED** (0.50x di default: con il modo e la length del pannello Time Stretch); **REVERSE** la probabilità
-che suoni al contrario. **GATE** è quanto dura la nota rispetto al passo (1 = fino al passo successivo).
+Then, for every step that plays: **PITCH** is the probability of another pitch, within **RANGE** semitones (first
+octaves, fifths and fourths, then smaller intervals); **STRETCH** the probability that the step plays time-stretched, at
+speed **SPEED** (0.50x by default, with the mode and length of the Time Stretch panel); **REVERSE** the probability
+that it plays backwards. **GATE** is how long the note lasts relative to the step (1 = up to the next step).
 
-Le scelte casuali sono fisse per ogni passo e ogni parametro: alzare la temperatura aggiunge cambiamenti senza
-rimescolare quelli che c'erano, e girare PITCH non cambia i chop. Il tasto **GENERATE** pesca una sequenza nuova (un
-nuovo seme). Finché la sequenza non è stata toccata, cambiare un parametro, i chop o il tempo la rigenera subito.
+The random choices are fixed for every step and every parameter: raising the temperature adds changes without
+reshuffling the existing ones, and turning PITCH does not change the chops. The **GENERATE** button draws a new
+sequence (a new seed). As long as the sequence has not been touched, changing a parameter, the chops or the tempo
+regenerates it immediately.
 
-**Modificare la sequenza** (griglia, una colonna per passo; il passo che suona è in negativo):
+**Editing the sequence** (grid, one column per step; the playing step is inverted):
 
-- **CHOP**: clic = suona / tieni (il chop prima continua, una linea) / pausa; trascinare in su e in giù (o la rotella)
-  sceglie il chop.
-- **PITCH**: trascinare in su e in giù (semitoni, −24..+24), doppio clic = 0.
-- **STRETCH** e **REVERSE**: clic, oppure trascinare per accendere o spegnere più passi di fila.
+- **CHOP**: click = play / hold (the previous chop continues, a line) / rest; dragging up and down (or the wheel)
+  picks the chop.
+- **PITCH**: drag up and down (semitones, −24..+24), double-click = 0.
+- **STRETCH** and **REVERSE**: click, or drag to switch several steps in a row on or off.
 
-Una sequenza modificata ("(edited)" nella riga sopra il pannello) resta com'è finché non si preme GENERATE; ogni
-modifica va nell'undo della DAW, e la sequenza viene salvata nel progetto. Aggiungere o eliminare un chop sposta i
-numeri dei chop nella sequenza modificata.
+An edited sequence ("(edited)" in the line above the panel) stays as it is until you press GENERATE; every
+edit goes into the DAW's undo, and the sequence is saved in the project. Adding or deleting a chop shifts the
+chop numbers in the edited sequence.
 
-## 5. Time stretching attivabile dal vivo
+## 5. Live switchable time stretching
 
-Il time stretch è fatto **con i mezzi di Paula**: l'interrupt audio sceglie il blocco DMA successivo da una "testina"
-(il **cursore**) che avanza alla velocità **Speed** (**0x** = fermo, **1x** = velocità originale), mentre l'altezza
-resta quella del periodo. Acceso o spento dal vivo con *Stretch on*: accendendo il DMA riparte dalla posizione che sta
-suonando, spegnendo il blocco successivo riprende in modo contiguo.
+Time stretching is done **with Paula's means**: the audio interrupt picks the next DMA block from a "head"
+(the **cursor**) that moves at **Speed** (**0x** = still, **1x** = original speed), while the pitch
+stays that of the period. Switched on or off live with *Stretch on*: switching on, DMA restarts from the position being
+played; switching off, the next block continues contiguously.
 
-- **Hard (4 voci)**: segmenti DMA tagliati netti, nessuna dissolvenza, il suono dei tracker (offset 9xx). Fa clic ai
-  bordi, ed è voluto.
-- **Smooth (2 voci)**: ogni voce usa una **coppia di canali** (0+3, 1+2) con segmenti
-  sfalsati di mezzo segmento, e dissolvenze scritte nei registri di volume una volta per riga video (15 625 Hz), come
-  farebbe il Copper. Volume quantizzato a 64 livelli.
-- **Grain (4 voci)**: nuova. Ogni voce suona su un canale un **buffer in chip RAM riempito da un mixer software**, come
-  i player Amiga che superavano i 4 canali: a ogni interrupt la "CPU" riempie l'altra metà di un doppio buffer di 128
-  byte sommando fino a 16 grani (campione a 8 bit × finestra Hann a 6 bit, somma intera, divisione intera che
-  arrotonda verso −∞, clip a 8 bit). Il buffer suona al periodo della nota, quindi il pitch resta quello di Paula.
-  Parametri: **Grains** (1..16 grani sovrapposti), **Grain / segment length** (5..500 ms, default 24 ms), **Spray**
-  (0..2000 ms di posizione casuale attorno al cursore), **Cursor direction** (avanti, indietro, ping-pong).
+- **Hard (4 voices)**: hard-cut DMA segments, no crossfade, the tracker sound (9xx offset). It clicks at the
+  edges, on purpose.
+- **Smooth (2 voices)**: every voice uses a **pair of channels** (0+3, 1+2) with segments
+  offset by half a segment, and crossfades written into the volume registers once per video line (15 625 Hz), as
+  the Copper would. Volume quantised to 64 levels.
+- **Grain (4 voices)**: new. Every voice plays on one channel a **chip RAM buffer filled by a software mixer**, like
+  the Amiga players that went beyond 4 channels: on every interrupt the "CPU" fills the other half of a 128-byte double
+  buffer by summing up to 16 grains (8-bit sample × 6-bit Hann window, integer sum, integer division
+  rounding towards −∞, 8-bit clip). The buffer plays at the note's period, so the pitch stays Paula's.
+  Parameters: **Grains** (1..16 overlapping grains), **Grain / segment length** (5..500 ms, default 24 ms), **Spray**
+  (0..2000 ms of random position around the cursor), **Cursor direction** (forward, backward, ping-pong).
 
-### Artefatti a bassa velocità (corretti nella quarta versione)
+### Low-speed artifacts (fixed in the fourth version)
 
-A speed bassa ogni giunta fra un blocco DMA e il successivo cadeva in un punto qualsiasi della forma d'onda: a 0.1x o
-0x lo stesso pezzetto viene ripetuto decine di volte al secondo e ogni salto di fase diventava un "brrr" ronzante.
-Adesso la "CPU" fa quello che faceva un musicista con i loop point: **sceglie la giunta a orecchio per ogni blocco**.
-All'interrupt, prima di scrivere `AUDxLC`, cerca intorno alla posizione del cursore (entro mezzo segmento, massimo
-10 ms) il punto in cui il campione assomiglia di più a quello che sta suonando (correlazione normalizzata):
+At low speed every join between one DMA block and the next fell at an arbitrary point of the waveform: at 0.1x or
+0x the same small piece is repeated dozens of times per second and every phase jump became a buzzing "brrr".
+Now the "CPU" does what a musician did with loop points: **it picks the join by ear for every block**.
+On the interrupt, before writing `AUDxLC`, it searches around the cursor position (within half a segment, at most
+10 ms) for the point where the sample most resembles what is playing (normalised correlation):
 
-- **Hard**: il blocco nuovo parte dove la forma d'onda continua quella appena finita;
-- **Smooth**: il segmento che entra in dissolvenza viene allineato a quello che sta uscendo sull'altro canale della
-  coppia (il motore tiene un calendario dei blocchi DMA per sapere che cosa suona in quel momento);
-- **Grain**: ogni grano nuovo viene allineato al grano più forte che sta suonando.
+- **Hard**: the new block starts where the waveform continues the one that just ended;
+- **Smooth**: the segment fading in is aligned to the one fading out on the other channel of the
+  pair (the engine keeps a schedule of DMA blocks to know what is playing at that moment);
+- **Grain**: every new grain is aligned to the strongest grain playing.
 
-Misura su un tono armonico stabile (rapporto armoniche / rumore sotto 6 kHz, più alto è più pulito):
+Measured on a steady harmonic tone (harmonics-to-noise ratio below 6 kHz, higher is cleaner):
 
-| modalità | prima, 0.25x / 0.1x / 0x | dopo, 0.25x / 0.1x / 0x | 1x, prima / dopo |
+| mode | before, 0.25x / 0.1x / 0x | after, 0.25x / 0.1x / 0x | 1x, before / after |
 |---|---|---|---|
 | Hard | 2.8 / −5.8 / −3.1 dB | 44.8 / 44.1 / 43.6 dB | 49.0 / 49.0 dB |
 | Smooth | −11.3 / −8.7 / −2.4 dB | 35.1 / 35.2 / 34.9 dB | 35.3 / 35.2 dB |
 | Grain | −11.0 / −17.6 / −10.4 dB | 27.2 / 27.5 / 27.7 dB | 28.9 / 27.7 dB |
 
-Anche il tremolo dell'inviluppo (variazione dell'RMS su finestre di 5 ms) è sparito: in Smooth a 0.25x passa dal
-21.8% all'1.1%.
+The envelope tremolo (RMS variation over 5 ms windows) is gone too: in Smooth at 0.25x it goes from
+21.8% to 1.1%.
 
-Il segmento resta un blocco DMA tagliato netto (Hard) o una dissolvenza Copper (Smooth): cambia solo *dove* parte.
+The segment is still a hard-cut DMA block (Hard) or a Copper crossfade (Smooth): only *where* it starts changes.
 
-### Quinta versione: Smooth più vicino all'Amiga, meno artefatti
+### Fifth version: Smooth closer to the Amiga, fewer artifacts
 
-- **Smooth**: la dissolvenza resta una rampa **lineare** di `AUDxVOL` (64 livelli) scritta dal Copper una volta per
-  riga video, come una copper list vera: niente curve calcolate che un programma Amiga non avrebbe usato. Il calendario dei blocchi DMA del canale partner adesso legge lo stato vero di Paula (quanto manca alla fine della
-  parola in corso, e il ritardo di una riga quando il DMA riparte): prima la stima dall'interrupt sbagliava fino a
-  mezza parola e a 1x si sentiva un filtro a pettine.
-- **Ricerca della giunta** (Hard e Smooth) con la differenza media assoluta sui byte a 8 bit (solo sottrazioni e
-  somme intere): a parità quasi esatta vince la continuazione naturale (meno salti inutili), e nel silenzio non si
-  cerca. La finestra di ricerca è stata poi allargata nella sesta versione (sotto).
-- **Grain**: ogni grano nuovo viene allineato al **mix pesato** degli altri grani (non a uno solo), e a velocità 1x
-  segue la posizione del grano più forte. Corretto un errore di un byte nella rinascita dei grani che dalla
-  quarta versione stonava leggermente il Grain.
+- **Smooth**: the crossfade is still a **linear** `AUDxVOL` ramp (64 levels) written by the Copper once per
+  video line, like a real copper list: no computed curves an Amiga program would not have used. The DMA block
+  schedule of the partner channel now reads Paula's real state (how much of the current word is left, and the
+  one-line delay when DMA restarts): before, the estimate from the interrupt was off by up to half a word and at
+  1x you could hear a comb filter.
+- **Join search** (Hard and Smooth) using the mean absolute difference on the 8-bit bytes (integer subtractions and
+  sums only): on a near-exact tie the natural continuation wins (fewer useless jumps), and in silence nothing is
+  searched. The search window was then widened in the sixth version (below).
+- **Grain**: every new grain is aligned to the **weighted mix** of the other grains (not to a single one), and at 1x
+  it follows the position of the strongest grain. Fixed an off-by-one-byte error in grain respawning that since the
+  fourth version slightly detuned Grain.
 
-Misura (distanza spettrale dal suono originale stirato in modo ideale, dB, più basso è meglio; LENGTH 24 ms):
+Measurement (spectral distance from the ideally stretched original, dB, lower is better; LENGTH 24 ms):
 
-| caso | quarta versione | quinta versione |
+| case | fourth version | fifth version |
 |---|---|---|
-| Smooth 1x, voce | 3.3 | 1.8 |
-| Smooth 0.5x, batteria | 9.5 | 5.3 |
-| Smooth 0.1x, batteria | 17.0 | 8.5 |
-| Hard 0.25x, batteria | 9.6 | 6.8 |
-| Grain 1x, voce | 6.2 | 3.1 |
-| Grain 0.5x, tono | 4.0 | 0.5 |
-| Grain 0.1x, voce (smussata) | 2.6 | 1.1 |
+| Smooth 1x, voice | 3.3 | 1.8 |
+| Smooth 0.5x, drums | 9.5 | 5.3 |
+| Smooth 0.1x, drums | 17.0 | 8.5 |
+| Hard 0.25x, drums | 9.6 | 6.8 |
+| Grain 1x, voice | 6.2 | 3.1 |
+| Grain 0.5x, tone | 4.0 | 0.5 |
+| Grain 0.1x, voice (smoothed) | 2.6 | 1.1 |
 
-Rapporto armoniche / rumore del Grain a 0.5x con 24 ms: da 9.7 a 37.8 dB. Limite rimasto: su un tono puro lo Smooth
-a 0.5x resta sui 16 dB, perché Paula può partire solo da una parola intera (2 byte) e la dissolvenza somma due fasi
-leggermente diverse.
+Grain harmonics-to-noise ratio at 0.5x with 24 ms: from 9.7 to 37.8 dB. Remaining limit: on a pure tone Smooth
+at 0.5x stays around 16 dB, because Paula can only start from a whole word (2 bytes) and the crossfade sums two
+slightly different phases.
 
-### Sesta versione: length corte sotto 0.5x
+### Sixth version: short lengths below 0.5x
 
-Con LENGTH bassa (5–10 ms) e speed sotto 0.5x si sentivano ronzii e rumore. Il motivo: la ricerca della giunta
-arrivava al massimo a mezzo segmento (±2.5 ms con 5 ms), mentre una giunta senza salto ha bisogno di poter scegliere
-fra almeno un periodo intero di quello che suona: 15 ms per un C-2, circa 30 ms per un accordo maggiore. Con segmenti
-corti la "CPU" non trovava mai il punto giusto e ogni giunta era un salto, 100–200 volte al secondo.
+With low LENGTH (5–10 ms) and speed below 0.5x you could hear buzzing and noise. The reason: the join search
+reached at most half a segment (±2.5 ms with 5 ms), while a jump-free join needs to choose among at least a whole
+period of what is playing: 15 ms for a C-2, about 30 ms for a major chord. With short segments the "CPU" never found
+the right point and every join was a jump, 100–200 times per second.
 
-Adesso Hard, Smooth e Grain cercano sempre entro **±20 ms** dalla testina, qualunque sia la LENGTH, confrontando
-12 ms di campione (Hard e Smooth). Il segmento resta lungo quanto LENGTH e tagliato netto (Hard) o con la dissolvenza
-Copper (Smooth): cambia solo il punto da cui parte, come prima. La ricerca abbandona un candidato appena supera il
-migliore trovato, quindi la CPU resta quasi quella di prima (sulla macchina di sviluppo uno Smooth a 5 ms costa 1.7% di un core per voce a 31 kHz).
+Now Hard, Smooth and Grain always search within **±20 ms** of the head, whatever the LENGTH, comparing
+12 ms of sample (Hard and Smooth). The segment is still as long as LENGTH and hard-cut (Hard) or with the Copper
+crossfade (Smooth): only the start point changes, as before. The search drops a candidate as soon as it exceeds the
+best found, so CPU stays close to what it was (on the development machine a 5 ms Smooth costs 1.7% of a core per voice at 31 kHz).
 
-Misura a 24803 Hz su A1200, media fra 0.5x, 0.25x, 0.1x e 0x con LENGTH 5 e 10 ms (rapporto armoniche / rumore
-sotto 6 kHz, più alto è meglio):
+Measured at 24803 Hz on A1200, averaged over 0.5x, 0.25x, 0.1x and 0x with LENGTH 5 and 10 ms (harmonics-to-noise
+ratio below 6 kHz, higher is better):
 
-| caso | quinta versione | sesta versione |
+| case | fifth version | sixth version |
 |---|---|---|
-| Hard, nota a 65 Hz | 1.4 dB | 44.1 dB |
-| Hard, accordo (Do maggiore) | −7.4 dB | 19.4 dB |
-| Smooth, nota a 65 Hz | −5.9 dB | 25.9 dB |
-| Smooth, accordo | −6.2 dB | 18.7 dB |
-| Grain, nota a 65 Hz | −16.4 dB | 48.2 dB |
-| Grain, accordo | −12.9 dB | 16.7 dB |
+| Hard, note at 65 Hz | 1.4 dB | 44.1 dB |
+| Hard, chord (C major) | −7.4 dB | 19.4 dB |
+| Smooth, note at 65 Hz | −5.9 dB | 25.9 dB |
+| Smooth, chord | −6.2 dB | 18.7 dB |
+| Grain, note at 65 Hz | −16.4 dB | 48.2 dB |
+| Grain, chord | −12.9 dB | 16.7 dB |
 
-Su voce, pad e batteria la distanza spettrale dal suono stirato ideale con LENGTH corta scende da 4–15 a 1.5–8 dB;
-con LENGTH lunga resta come prima (la batteria peggiora di mezzo dB).
+On voice, pads and drums the spectral distance from the ideal stretch with short LENGTH drops from 4–15 to 1.5–8 dB;
+with long LENGTH it stays as before (drums get half a dB worse).
 
-Quello che resta nello Smooth è il **volume PWM di Paula**: durante le dissolvenze i due canali suonano a volume
-parziale, e il PWM a 55 kHz si mescola con i gradini del campione (prodotti attorno a 5.8 kHz e più in basso). Con il
-volume emulato come semplice moltiplicazione lo Smooth arriva agli stessi 44–48 dB dello Hard, quindi non viene dalle
-giunte: è il suono dell'hardware, più evidente sull'A1200 che non ha il passa-basso fisso a 4.4 kHz dell'A500.
+What remains in Smooth is **Paula's PWM volume**: during crossfades the two channels play at partial volume,
+and the 55 kHz PWM mixes with the sample steps (products around 5.8 kHz and lower). With volume emulated as a
+plain multiplication Smooth reaches the same 44–48 dB as Hard, so it does not come from the joins: it is the
+sound of the hardware, more evident on the A1200, which lacks the A500's fixed 4.4 kHz low-pass.
 
-**Cursore cliccabile**: con lo stretch attivo (Hard, Smooth o Grain) basta cliccare o trascinare sulla waveform per
-spostare il cursore di tutte le voci che suonano; in modalità Normal il clic aggiorna anche *Start*, così le note
-successive partono da lì. In Chop il cursore resta dentro il chop della nota.
+**Clickable cursor**: with stretch on (Hard, Smooth or Grain) click or drag on the waveform to move the cursor of
+all playing voices; in Normal mode the click also updates *Start*, so the following notes start from there. In
+Chop the cursor stays inside the note's chop.
 
-Cambiare modalità di stretch o di riproduzione ferma le note in corso (cambia il numero di voci).
+Changing the stretch or playback mode stops the playing notes (the number of voices changes).
 
-## 6. L'interfaccia
+## 6. The interface
 
-Stile Macintosh classico a 1 bit, lo stesso di Sqrt machine: inchiostro nero su carta bianca, font Chicago
-(ChicagoFLF, pubblico dominio, incluso nel plugin), pannelli con la barra del titolo a righe. La finestra si
-ridimensiona mantenendo le proporzioni.
+1-bit classic Macintosh style, the same as SQRT machine: black ink on white paper, Chicago font
+(ChicagoFLF, public domain, included in the plugin), panels with a striped title bar. The window resizes
+keeping its proportions.
 
-- **Barra in alto**: *LOAD* (oppure trascina un file sulla finestra), nome e dati del campione, e a destra
+- **Top bar**: *LOAD* (or drop a file on the window), sample name and details, and on the right
   *@square_____root*.
-- **SAMPLE**: la waveform del campione **già convertito** (quello che c'è davvero in chip RAM: si vedono bit e
-  frequenza scelti). Nella barra del titolo i tasti *NORMAL* / *CHOP* e *STRETCH*.
-  - **Zoom**: tenendo premuto il tasto sinistro sull'onda, trascinare in giù ingrandisce e in su rimpicciolisce
-    attorno al puntatore (muovendo di lato intanto si scorre); anche la rotella ingrandisce e lo scorrimento
-    orizzontale sposta la vista. Doppio clic sull'onda mostra di nuovo tutto il campione. Al massimo 32 byte su tutta
-    la larghezza: si vedono i gradini dei singoli campioni. Un trascinamento soprattutto di lato fa invece la sua
-    funzione normale (start, cursore, linea di chop).
-  - Normal: *LOOP* ed *END* stanno sopra l'onda (END appesa a sinistra della sua linea, così non si sovrappone a
-    LOOP), la bandierina *S* (start) sta dentro l'onda, in alto. Si afferrano tutte dal riquadro e si trascinano
-    senza salti; un clic sull'onda sposta lo start. Con One shot il loop non si usa e le sue bandierine spariscono.
-  - Chop: i chop numerati. Le linee (spesse) si trascinano; doppio clic sull'onda aggiunge un chop, doppio clic
-    (o clic destro) su una linea lo elimina; in Auto anche la soglia tratteggiata si trascina in su e in giù. Un clic
-    su un chop lo seleziona: compare la sua bandierina *END* (trascinabile, doppio clic la rimette a posto); con
-    Affect = Single le manopole modificano quel chop. In Chop il doppio clic per vedere tutto il campione si fa sopra
-    l'onda, nella fascia dei numeri.
-  - Stretch: un clic o un trascinamento sull'onda sposta il **cursore** (barra spessa con la freccia in basso).
-  - I blocchi DMA che Paula sta suonando sono **in negativo**, come una selezione; le testine di ogni canale sono
-    linee sottili.
-  - Grain: la parte letta da ogni grano è in negativo (almeno 3 pixel), con la testina di lettura come linea bianca.
-- **RATE Hz** è un riquadro numerico come BITS e ROOT (trascinare in su e in giù, rotella, doppio clic torna a
-  24803 Hz); il tooltip dice a quale nota di ProTracker corrisponde ogni frequenza.
-- **GENERATE**: il triangolo sotto i pannelli apre e chiude il sequencer (vedi la sezione 4); a destra la riga dice
-  se è acceso, passi, rate e temperatura, e cosa c'è sotto il mouse nella griglia. Acceso, il titolo del pannello è in
-  negativo.
-- **Pannelli**: Amiga, Sample, Pitch, Play, Chops, Amp Env, Time Stretch, S950 Filter. I valori si cambiano
-  trascinando in su e in giù (shift = fine), con la rotella, e doppio clic torna al default. I pannelli che non
-  servono nella modalità corrente (Play in Chop, Chops in Normal, i controlli dei grani fuori da Grain) sono
-  attenuati; il titolo in negativo indica quello attivo.
+- **SAMPLE**: the waveform of the **already converted** sample (what is really in chip RAM: you can see the chosen
+  bits and rate). In the title bar the *NORMAL* / *CHOP* and *STRETCH* buttons.
+  - **Zoom**: holding the left button on the waveform, dragging down zooms in and up zooms out around the pointer
+    (moving sideways meanwhile scrolls); the wheel also zooms and horizontal scrolling moves the view. Double-clicking
+    the waveform shows the whole sample again. At most 32 bytes across the full width: you can see the steps of
+    single samples. A mostly sideways drag does its normal job instead (start, cursor, chop line).
+  - Normal: *LOOP* and *END* sit above the waveform (END hangs to the left of its line, so it does not overlap
+    LOOP), the *S* (start) flag sits inside the waveform, at the top. They are all grabbed by their box and dragged
+    without jumps; a click on the waveform moves the start. With One shot the loop is not used and its flags disappear.
+  - Chop: the numbered chops. The (thick) lines can be dragged; double-clicking the waveform adds a chop,
+    double-clicking (or right-clicking) a line deletes it; in Auto the dashed threshold can also be dragged up and down.
+    Clicking a chop selects it: its *END* flag appears (draggable, double-click resets it); with
+    Affect = Single the knobs edit that chop. In Chop, double-click above the waveform, in the numbers band, to see
+    the whole sample.
+  - Stretch: a click or drag on the waveform moves the **cursor** (thick bar with the arrow at the bottom).
+  - The DMA blocks Paula is playing are **inverted**, like a selection; each channel's playheads are
+    thin lines.
+  - Grain: the part read by each grain is inverted (at least 3 pixels), with the read head as a white line.
+- **RATE Hz** is a number box like BITS and ROOT (drag up and down, wheel, double-click goes back to
+  24803 Hz); the tooltip says which ProTracker note each rate corresponds to.
+- **GENERATE**: the triangle below the panels opens and closes the sequencer (see section 4); on the right the line
+  says whether it is on, steps, rate and temperature, and what is under the mouse in the grid. When on, the panel
+  title is inverted.
+- **Panels**: Amiga, Sample, Pitch, Play, Chops, Amp Env, Time Stretch, S950 Filter. Values are changed by
+  dragging up and down (shift = fine), with the wheel, and double-click goes back to the default. Panels that are not
+  needed in the current mode (Play in Chop, Chops in Normal, grain controls outside Grain) are
+  dimmed; an inverted title marks the active one.
 
-## 7. Pitch e volume
+## 7. Pitch and volume
 
-- Note solo dalla **tabella dei periodi di ProTracker 2.3** con i 16 finetune (−8..+7). Il *Root key* suona il campione
-  alla sua nota di campionamento. **PITCH** (−24..+24 semitoni, pannello Pitch) sposta tutto di semitoni interi sulla
-  stessa tabella, anche i chop. Sopra il B-3 il periodo resta a 113; sotto il C-1 il periodo raddoppia per ogni
-  ottava, così la tastiera continua a scendere (non è più una scelta).
-- Il **pitch bend** è fisso a ±2 semitoni, arrotondato a periodi interi e aggiornato al tick: si sente a gradini.
-- Il controllo avviene al **tick** fisso a 50 Hz (VBlank PAL), come in ProTracker.
-- **Envelope di volume** ADSR in secondi, scritto in `AUDxVOL` come intero 0..64 a ogni tick.
-- Polifonia **Voices** 1..4 (2 in Smooth); quando servono più note si ruba la più vecchia.
-- **Uscita mono**: i quattro canali sono sommati e divisi per due, come l'uscita RF / composita dell'Amiga, e la
-  stessa traccia esce a sinistra e a destra.
+- Notes only from the **ProTracker 2.3 period table** with its 16 finetunes (−8..+7). The *Root key* plays the sample
+  at its sampling note. **PITCH** (−24..+24 semitones, Pitch panel) shifts everything by whole semitones on the
+  same table, chops included. Above B-3 the period stays at 113; below C-1 the period doubles for every
+  octave, so the keyboard keeps going down (no longer an option).
+- **Pitch bend** is fixed at ±2 semitones, rounded to integer periods and updated on the tick: you hear it in steps.
+- Control happens on the fixed 50 Hz **tick** (PAL VBlank), as in ProTracker.
+- **Volume envelope** ADSR in seconds, written into `AUDxVOL` as an integer 0..64 on every tick.
+- Polyphony **Voices** 1..4 (2 in Smooth); when more notes are needed the oldest is stolen.
+- **Mono output**: the four channels are summed and divided by two, like the Amiga's RF / composite output, and the
+  same signal goes out left and right.
 
-## 8. Filtro stile Akai S950
+## 8. Akai S950-style filter
 
-L'S950 filtra ogni voce con un **MF6 di National**: passa-basso a capacità commutate, Butterworth del **6° ordine
-(36 dB/ottava)**, cutoff 0..99 e key tracking. Il modello è una cascata di tre biquad con le Q di Butterworth
-(0.518, 0.707, 1.932) e cutoff esponenziale da 25 Hz a 20 kHz in 100 passi. A 99 il filtro è escluso.
-*Resonance (extra)* non esiste sull'S950: alza la Q della sezione più ripida. *Velocity > cutoff* lavora in passi 0..99.
-Limite onesto: la mappa esatta 0..99 → Hz dell'S950 non è documentata, quella usata è una stima.
+The S950 filters every voice with a **National MF6**: switched-capacitor low-pass, **6th-order Butterworth
+(36 dB/octave)**, cutoff 0..99 and key tracking. The model is a cascade of three biquads with the Butterworth Qs
+(0.518, 0.707, 1.932) and an exponential cutoff from 25 Hz to 20 kHz in 100 steps. At 99 the filter is bypassed.
+*Resonance (extra)* does not exist on the S950: it raises the Q of the steepest section. *Velocity > cutoff* works in steps 0..99.
+Honest limit: the S950's exact 0..99 → Hz map is not documented; the one used is an estimate.
 
-## Cosa è stato tolto nella seconda versione
+## What was removed in the second version
 
-Codec Fibonacci, filter envelope (EG2), Stereo separation, Bend range (ora fisso ±2), Glide, Vibrato. Speed va da 0x
-a 1x (prima arrivava a 4x). Nella terza versione è stato tolto anche *Video clock*: la macchina è sempre PAL
-(clock 3 546 895 Hz, 227 CCK per riga); il motore conserva il modello NTSC, ma non è più una scelta dell'utente.
+Fibonacci codec, filter envelope (EG2), Stereo separation, Bend range (now fixed ±2), Glide, Vibrato. Speed goes from 0x
+to 1x (it used to reach 4x). In the third version *Video clock* was removed too: the machine is always PAL
+(clock 3 546 895 Hz, 227 CCK per line); the engine keeps the NTSC model, but it is no longer a user choice.
 
-Nella quinta versione la scritta *PAL MONO* in alto è stata sostituita da *@square_____root*, e lo slider a tacche
-del sampling rate è diventato un riquadro numerico come gli altri.
+In the fifth version the *PAL MONO* label at the top was replaced by *@square_____root*, and the notched sampling
+rate slider became a number box like the others.
 
-Nella quarta versione: uscita stereo hard-panned (ora mono) e i quattro indicatori AUD in alto, *Pitch mode*
-(rimane solo ProTracker), la scelta *Below C-1* (rimane l'estensione verso il basso), *Normalize* (sempre attivo),
-*Tick rate* (sempre 50 Hz), la corsia con le finestre Hann dei grani.
+In the fourth version: hard-panned stereo output (now mono) and the four AUD indicators at the top, *Pitch mode*
+(only ProTracker remains), the *Below C-1* choice (the downward extension remains), *Normalize* (always on),
+*Tick rate* (always 50 Hz), the lane with the grains' Hann windows.
 
-## Compilare
+## Building
 
-Serve CMake ≥ 3.22. JUCE 8.0.4 viene scaricato una volta sola, oppure si riusa una copia locale:
+CMake ≥ 3.22 is needed. JUCE 8.0.4 is downloaded once, or a local copy is reused:
 
 ```bash
-cmake -S . -B build -DJUCE_DIR=/percorso/di/JUCE -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build -DJUCE_DIR=/path/to/JUCE -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release -j4
-./build/engine_test .                                 # verifiche + 5 WAV dimostrativi
+./build/engine_test .                                 # checks + 5 demo WAVs
 ```
 
-Su macOS il build copia AU e VST3 in `~/Library/Audio/Plug-Ins/` (nome *SQRT sampler*, codici `Stpl`/`Sqsm`).
-Per un build universale aggiungi `-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"`.
+The build copies AU and VST3 into `~/Library/Audio/Plug-Ins/` on macOS, or VST3 into `C:\Program Files\Common Files\VST3`
+on Windows (name *SQRT sampler*, codes `Stpl`/`Sqsm`); `-DSQS_COPY_PLUGIN=OFF` disables that.
+For a universal Mac build add `-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"`.
 
-## Parametri
+## Parameters
 
 **Amiga**: Model (A500/A1200, default A1200), LED filter, Voices (1..4, default 1), Output gain.
-**Sample**: Sampling rate (12 note, default 24803 Hz), Input filter (Clean/Raw), Bits, Root key, Play mode (Normal/Chop),
+**Sample**: Sampling rate (12 notes, default 24803 Hz), Input filter (Clean/Raw), Bits, Root key, Play mode (Normal/Chop),
 Start, Loop, Ping-pong loop, Loop start, Loop end, Reverse.
 **Chops**: Affect (Group/Single), Chop mode (Auto/Regular/Manual), Regular steps (8/16/32), Auto threshold
 (dB), Auto sensitivity.
-**Pitch**: Finetune, Pitch (semitoni; la root key è nel gruppo Sample).
+**Pitch**: Finetune, Pitch (semitones; the root key is in the Sample group).
 **Volume envelope**: Note length (Gate/One shot), Attack, Decay, Sustain, Release, Velocity.
 **Time stretch**: Stretch on, Stretch mode (Hard/Smooth/Grain), Speed (0..1x), Grain / segment length, Grains,
 Spray, Cursor direction.
 **S950 filter**: Cutoff, Resonance (extra), Key track, Velocity > cutoff.
 **Generate**: Generate on, Temperature (0..1, default 0.3), Steps (8/16/32/64, default 64), Rate (1/8, 1/16, 1/32,
-default 1/16), Pitch chance (0.2), Pitch range (1..24 semitoni, 12), Stretch chance (0.2), Stretch speed (0.50x),
+default 1/16), Pitch chance (0.2), Pitch range (1..24 semitones, 12), Stretch chance (0.2), Stretch speed (0.50x),
 Reverse chance (0.1), Gate (1.0).
 
-**Sample / chop edits**: non cambia il suono, vedi sotto.
+**Sample / chop edits**: does not change the sound, see below.
 
-Il campione caricato viene salvato dentro il progetto della DAW (PCM a 16 bit) insieme ai parametri, ai marker manuali,
-alle linee Regular e Auto spostate, alle END dei chop, alle impostazioni di ogni chop (Affect = Single) e alla sequenza
-di GENERATE (con il suo seme, e se è stata modificata).
+The loaded sample is saved inside the DAW project (16-bit PCM) together with the parameters, the manual markers,
+the moved Regular and Auto lines, the chop ENDs, the per-chop settings (Affect = Single) and the GENERATE sequence
+(with its seed, and whether it was edited).
 
-### Campione iniziale
+### Initial sample
 
-Un'istanza nuova parte con un **break di batteria** in stile "Amen" (4 battute a 136 BPM: cassa, rullante con ghost
-notes, ride sugli ottavi, un crash nella quarta battuta), **sintetizzato nel codice**, quindi non è la registrazione
-originale. Con Chop / Regular / 8 ogni chop è mezza battuta. Per partire con un altro suono (per esempio il vero Amen
-break) basta mettere un file `resources/init_break.wav` nei sorgenti e ricompilare: il build lo include e lo usa al
-posto di quello sintetizzato.
+A new instance starts with an "Amen"-style **drum break** (4 bars at 136 BPM: kick, snare with ghost
+notes, eighth-note ride, a crash in the fourth bar), **synthesised in code**, so it is not the original
+recording. With Chop / Regular / 8 every chop is half a bar. To start with another sound just put a file
+`resources/init_break.wav` in the sources and rebuild: the build includes it and uses it instead of the
+synthesised one.
 
-### Undo e stato nella DAW
+### Undo and state in the DAW
 
-Caricare un campione e spostare linee, marker o END non cambia nessun parametro, e una DAW che tiene una sua copia
-dello stato fra un cambio di parametro e l'altro (Live) restituirebbe quella vecchia: per esempio sostituendo il
-plugin con un altro strumento e premendo cmd Z tornava il campione iniziale. Ora ogni caricamento e ogni modifica dei
-chop (a fine trascinamento) fa un passo del parametro **Sample / chop edits**: la DAW prende uno stato aggiornato, e
-annullare quel passo (cmd Z) riporta campione e chop com'erano prima. Il plugin ricorda gli ultimi 100 passi (con
-l'audio di al massimo 8 campioni diversi). In VST3 il progetto viene anche segnato come modificato. Il parametro non va
-automatizzato.
+Loading a sample and moving lines, markers or ENDs changes no parameter, and a DAW that keeps its own copy of the
+state between parameter changes (Live) would hand back the old one: for example, replacing the plugin with another
+instrument and pressing cmd Z brought back the initial sample. Now every load and every chop edit (at the end of the
+drag) steps the **Sample / chop edits** parameter: the DAW takes an updated state, and undoing that step (cmd Z)
+restores the sample and chops as they were. The plugin remembers the last 100 steps (with the audio of at most 8
+different samples). In VST3 the project is also marked as modified. The parameter should not be automated.
 
 
-## Riferimenti
+## References
 
-- Amiga Hardware Reference Manual, cap. 5 "Audio Hardware" e cap. 6 (slot DMA).
-- WinUAE (`audio.cpp`): macchina a stati audio, prima parola scartata, comportamento del DMA.
-- pt2-clone di 8bitbubsy: valori RC degli stadi d'uscita, tabella dei periodi di ProTracker.
-- National Semiconductor MF6 (filtro dell'Akai S900/S950).
+- Amiga Hardware Reference Manual, ch. 5 "Audio Hardware" and ch. 6 (DMA slots).
+- WinUAE (`audio.cpp`): audio state machine, discarded first word, DMA behaviour.
+- pt2-clone by 8bitbubsy: RC values of the output stages, ProTracker period table.
+- National Semiconductor MF6 (the Akai S900/S950 filter).
