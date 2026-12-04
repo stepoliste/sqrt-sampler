@@ -1,0 +1,107 @@
+name: Build
+
+# Push on main: builds Mac + Windows (downloadable from the Actions tab).
+# Push a tag v*: also publishes a GitHub Release with the two zips.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  TARGET: SqrtSampler
+  PRODUCT: SQRT sampler
+  SLUG: SQRT-sampler
+  CMAKE_FLAGS: -DSQS_COPY_PLUGIN=OFF -DSQS_BUILD_TESTS=OFF
+  EXTRA_FILES: ''
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macOS, os: macos-15 }
+          - { name: Windows, os: windows-2022 }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then V="${GITHUB_REF_NAME}"; else V="build-${GITHUB_SHA::7}"; fi
+          echo "VERSION=$V" >> "$GITHUB_ENV"
+
+      - name: Configure (macOS, universal arm64 + x86_64)
+        if: runner.os == 'macOS'
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" $CMAKE_FLAGS
+
+      - name: Configure (Windows)
+        if: runner.os == 'Windows'
+        run: cmake -B build -G "Visual Studio 17 2022" -A x64 $CMAKE_FLAGS
+
+      - name: Build (macOS)
+        if: runner.os == 'macOS'
+        run: cmake --build build --config Release --parallel 4 --target ${TARGET}_AU ${TARGET}_VST3 ${TARGET}_Standalone
+
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        run: cmake --build build --config Release --parallel 4 --target ${TARGET}_VST3 ${TARGET}_Standalone
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          A="build/${TARGET}_artefacts/Release"
+          D="dist/$PRODUCT"
+          mkdir -p "$D"
+          cp -R "$A/AU/$PRODUCT.component" "$A/VST3/$PRODUCT.vst3" "$A/Standalone/$PRODUCT.app" "$D/"
+          for b in "$D/$PRODUCT.component" "$D/$PRODUCT.vst3" "$D/$PRODUCT.app"; do
+            codesign --force --deep --sign - "$b"      # ad-hoc signature (needed on Apple Silicon)
+            lipo -info "$b/Contents/MacOS/"* || true
+          done
+          cp packaging/LEGGIMI-mac.txt "$D/"
+          for f in $EXTRA_FILES; do cp "$f" "$D/"; done
+          ditto -c -k --sequesterRsrc --keepParent "$D" "dist/${SLUG}-${VERSION}-macOS.zip"
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          A="build/${TARGET}_artefacts/Release"
+          D="dist/$PRODUCT"
+          mkdir -p "$D"
+          cp -R "$A/VST3/$PRODUCT.vst3" "$D/"
+          cp "$A/Standalone/$PRODUCT.exe" "$D/"
+          cp packaging/LEGGIMI-windows.txt "$D/"
+          for f in $EXTRA_FILES; do cp "$f" "$D/"; done
+          cd dist && 7z a -tzip "${SLUG}-${VERSION}-Windows.zip" "$PRODUCT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.SLUG }}-${{ matrix.name }}
+          path: dist/*.zip
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -l dist
+          gh release create "$GITHUB_REF_NAME" dist/*.zip --repo "$GITHUB_REPOSITORY" \
+            --title "$PRODUCT $GITHUB_REF_NAME" \
+            --notes "Scarica lo zip per il tuo sistema (macOS universale Intel + Apple Silicon, oppure Windows 64 bit). Le istruzioni di installazione sono nel file LEGGIMI dentro lo zip."

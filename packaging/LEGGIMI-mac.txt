@@ -1,0 +1,19 @@
+SQRT sampler per macOS (strumento (synth/sampler))
+Funziona su Mac Intel e Apple Silicon, macOS 10.13 o successivo.
+
+INSTALLAZIONE
+1. Copia "SQRT sampler.component" in  ~/Library/Audio/Plug-Ins/Components   (Audio Unit: Logic, GarageBand, Live)
+2. Copia "SQRT sampler.vst3"      in  ~/Library/Audio/Plug-Ins/VST3         (VST3: Live, Reaper, Bitwig, Cubase...)
+3. "SQRT sampler.app" e' la versione standalone: mettila dove vuoi (es. Applicazioni).
+   (Nel Finder: menu Vai > Vai alla cartella... e incolla il percorso.)
+
+4. IMPORTANTE: il plugin non e' firmato da Apple, quindi macOS lo blocca la prima volta.
+   Apri il Terminale e incolla questi tre comandi:
+
+   xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/Components/"SQRT sampler.component"
+   xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/"SQRT sampler.vst3"
+   xattr -dr com.apple.quarantine /Applications/"SQRT sampler.app"
+
+   (l'ultimo solo se hai messo l'app in Applicazioni)
+
+5. Riavvia la DAW (in Logic/Live puo' servire un nuovo scan dei plugin).
