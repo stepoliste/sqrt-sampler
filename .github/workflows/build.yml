@@ -1,11 +1,12 @@
 name: Build
 
 # Push on main: builds Mac + Windows (downloadable from the Actions tab).
-# Push a tag v*: also publishes a GitHub Release with the two zips.
+# Publishing a GitHub Release (new tag vX.Y.Z) builds and attaches the two zips to it.
 on:
   push:
     branches: [main]
-    tags: ['v*']
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -89,7 +90,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'release'
     needs: build
     runs-on: ubuntu-latest
     steps:
@@ -102,6 +103,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls -l dist
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/*.zip --repo "$GITHUB_REPOSITORY" --clobber
+            exit 0
+          fi
           gh release create "$GITHUB_REF_NAME" dist/*.zip --repo "$GITHUB_REPOSITORY" \
             --title "$PRODUCT $GITHUB_REF_NAME" \
             --notes "Download the zip for your system (macOS universal Intel + Apple Silicon, or Windows 64-bit). Installation steps are in the README file inside the zip."
