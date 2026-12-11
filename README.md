@@ -16,6 +16,11 @@ mixer in chip RAM.
 The interface is in the 1-bit classic Macintosh style (black and white, Chicago font), like SQRT machine: see
 section 6.
 
+**Version 0.9**: time stretch no longer clicks. In Smooth (and on every volume change) there was a mistake in the
+emulation of Paula's PWM volume; in Hard the "CPU" picks joins that continue the waveform and, where there are none,
+dips the volume for a moment with the Copper. **LENGTH** defaults to **50 ms** (was 24). **END** also works without
+a loop and in One shot: the sample stops there. See "Ninth version" in section 5.
+
 **Version 0.8**: in Chop, **double-clicking** the waveform adds a chop and double-clicking a line deletes it
 (in Auto, Regular and Manual); below the panels there is **GENERATE**, a step sequencer of chops that opens and closes
 (closed by default), switches on and off, generates the sequence from the chops with a **TEMPERATURE** (how chaotic it
@@ -53,8 +58,8 @@ MIDI ──► "CPU": 50 Hz tick (volume 0..64, ProTracker periods), Copper (vol
 | `src/chop_sequencer.*` | GENERATE: sequence generation (temperature, pitch, stretch, reverse) and tempo-synced sequencer following the host position |
 | `plugin/` | JUCE wrapper: parameters and state (`PluginProcessor`), editor (`PluginEditor`), 1-bit widgets (`RetroWidgets`), waveform (`WaveformView`), GENERATE panel and step grid (`GenerateView`) |
 | `resources/` | ChicagoFLF font (public domain) |
-| `test/engine_test.cpp` | numerical checks of the model (also mono, voices, one shot, ping-pong, low-speed stretch cleanliness, sequencer notes, GENERATE generation and events) + 5 demo renders as WAV |
-| `test/plugin_check.cpp` | headless plugin test (audio, live stretch, grains, cursor, chops, chop start and END with the mouse, DAW undo, state, dragging END / LOOP / S, double-click adding and deleting chops, GENERATE: generation, transport, grid edits, undo, editor snapshots) |
+| `test/engine_test.cpp` | numerical checks of the model (also mono, voices, one shot, ping-pong, low-speed stretch cleanliness, no clicks at joins and volume changes, END without loop, sequencer notes, GENERATE generation and events) + 5 demo renders as WAV |
+| `test/plugin_check.cpp` | headless plugin test (audio, live stretch, grains, cursor, chops, chop start and END with the mouse, DAW undo, state, dragging END / LOOP / S, END without loop, double-click adding and deleting chops, GENERATE: generation, transport, grid edits, undo, editor snapshots) |
 
 The DSP in `src/` is pure C++17 without JUCE: it can be tested and reused on its own.
 
@@ -170,14 +175,15 @@ Conversion happens where it happened on the Amiga, i.e. **on the sample in memor
 
 ### Normal
 
-The sample plays from the **Start** position with an optional loop (**Loop start** / **Loop end**), pitch from the
-ProTracker table.
+The sample plays from the **Start** position up to **END**, with an optional loop (**Loop start** / **END**), pitch
+from the ProTracker table. END always applies: without a loop (Gate or One shot) the sample stops there, with the
+loop it is the loop end. In reverse the note starts from END and goes down to Start.
 
 - **Ping-pong**: the loop goes forward and then backward. Paula can only read memory forwards, so the engine
   keeps a **reversed copy** of the sample in chip RAM and, at the end of the loop, the interrupt points the next DMA
   block at the copy (from the loop end to the loop start), then at the original again. No jump: you only hear
   the reversal. It works as long as the sample takes at most half the chip RAM (about 1 MB).
-- **Reverse** (Play panel): the note plays backwards, from the end down to
+- **Reverse** (Play panel): the note plays backwards, from END down to
   Start; with the loop on, the loop runs backwards (with ping-pong it starts from the loop end). It uses the same
   reversed copy in chip RAM, so Paula always reads forwards. It applies from the next note, also in Chop (the chop
   backwards, from its END to its start) and with stretch (the cursor moves down instead of up).
@@ -185,7 +191,7 @@ ProTracker table.
 ### Gate / One shot (Amp Env panel, "NOTE")
 
 - **Gate**: the note plays while the key is held, then the release starts.
-- **One shot**: note off is ignored and **the whole sample** plays (in Normal, from Start to the end) or **the whole
+- **One shot**: note off is ignored and **the whole sample** plays (in Normal, from Start to END) or **the whole
   chop** (in Chop, up to its END), then the voice stops by itself. The loop is ignored, otherwise the note would never end.
 
 ### Voices
@@ -285,8 +291,9 @@ Time stretching is done **with Paula's means**: the audio interrupt picks the ne
 stays that of the period. Switched on or off live with *Stretch on*: switching on, DMA restarts from the position being
 played; switching off, the next block continues contiguously.
 
-- **Hard (4 voices)**: hard-cut DMA segments, no crossfade, the tracker sound (9xx offset). It clicks at the
-  edges, on purpose.
+- **Hard (4 voices)**: DMA segments one after another on a single channel, the tracker sound (9xx offset). Since
+  version 0.9 the "CPU" picks every join so that the waveform continues, and where that is not possible it lowers the
+  volume for about 1.5 ms on both sides of the join (Copper), so it does not click.
 - **Smooth (2 voices)**: every voice uses a **pair of channels** (0+3, 1+2) with segments
   offset by half a segment, and crossfades written into the volume registers once per video line (15 625 Hz), as
   the Copper would. Volume quantised to 64 levels.
@@ -294,7 +301,7 @@ played; switching off, the next block continues contiguously.
   the Amiga players that went beyond 4 channels: on every interrupt the "CPU" fills the other half of a 128-byte double
   buffer by summing up to 16 grains (8-bit sample × 6-bit Hann window, integer sum, integer division
   rounding towards −∞, 8-bit clip). The buffer plays at the note's period, so the pitch stays Paula's.
-  Parameters: **Grains** (1..16 overlapping grains), **Grain / segment length** (5..500 ms, default 24 ms), **Spray**
+  Parameters: **Grains** (1..16 overlapping grains), **Grain / segment length** (5..500 ms, default 50 ms; 24 ms up to version 0.8), **Spray**
   (0..2000 ms of random position around the cursor), **Cursor direction** (forward, backward, ping-pong).
 
 ### Low-speed artifacts (fixed in the fourth version)
@@ -382,8 +389,49 @@ with long LENGTH it stays as before (drums get half a dB worse).
 
 What remains in Smooth is **Paula's PWM volume**: during crossfades the two channels play at partial volume,
 and the 55 kHz PWM mixes with the sample steps (products around 5.8 kHz and lower). With volume emulated as a
-plain multiplication Smooth reaches the same 44–48 dB as Hard, so it does not come from the joins: it is the
-sound of the hardware, more evident on the A1200, which lacks the A500's fixed 4.4 kHz low-pass.
+plain multiplication Smooth reaches the same 44–48 dB as Hard, so it does not come from the joins. (Version 0.9
+showed that almost all of this noise was not the hardware but an emulation mistake: see below.)
+
+### Ninth version (0.9): no clicks
+
+The clicks heard in Hard and Smooth had two causes.
+
+**1. A mistake in Paula's volume (PWM).** Paula makes the volume by switching the output on and off 55 000 times a
+second; every edge is placed at its exact instant. When the "CPU" wrote a new `AUDxVOL` between one host sample and
+the next, the edge was dated to the sample *after* instead of the one just output: if the write landed near an edge,
+the output stayed on (or off) for up to 20 µs too long, at full amplitude. Smooth writes the volume on every video
+line during crossfades, so it clicked about every 12 ms; the same happened, more rarely, on every envelope step
+(attack, decay, release) in all modes. Fixed: the write lands at the right instant. This was also the "PWM noise"
+left in Smooth (above).
+
+**2. Hard's joins.** One channel, no crossfades: every join that does not continue the waveform is a step. Now,
+when the word that best matches what is playing would still jump, the "CPU" picks among the almost-as-good ones the
+one whose first bytes continue the value and slope of the last byte played (like putting a loop point on a zero
+crossing going in the same direction). If no word within ±20 ms fits (a jump bigger than 1.5 times the normal
+movement of the signal there, for example in the middle of a drum hit), the copper list lowers `AUDxVOL` to zero in
+the last 1.5 ms of the block and raises it in the first 1.5 ms of the next one: the join happens at zero volume. In
+the tests this happens at about 2 joins in 100.
+
+Strong clicks per second (linear prediction residual over 30 times its typical level), average over 0.75x, 0.5x and
+0.25x with LENGTH 24 and 60 ms, A1200 at 24803 Hz:
+
+| material | Hard 0.8 | Hard 0.9 | Smooth 0.8 | Smooth 0.9 |
+|---|---|---|---|---|
+| 65 Hz note | 0 | 0 | 69.5 | 0 |
+| chord | 1.4 | 0 | 42.4 | 0 |
+| voice | 1.0 | 0.4 (like the original sound: glottal pulses) | 34.6 | 0 |
+| pad | 0 | 0 | 0.7 | 0 |
+| drum break | 0.1 | 0.1 | 0.2 | 0 |
+
+Smooth harmonics-to-noise ratio on the 65 Hz note: from 31 to 49 dB at 1x, from 31 to 42 dB at 0.5x. Hard on chords
+with very short segments (10 ms) loses about 2 dB of harmonics, the price of joins without steps.
+
+**LENGTH default 50 ms.** With longer segments there are half as many joins, so less buzz at the segment rate and
+fewer chances to click; at very low speeds (0.25x) on drums the echoes are more audible (every hit comes back after
+about LENGTH × (1 − speed)). It can always be adjusted with LENGTH. The Akai S950's time stretch (1988) worked on the
+same principle (repeated pieces joined together, a "D-time" parameter for their length; high D-time gives echoes,
+low D-time a ring-modulator effect), but it was an offline function that created a new sample; here everything
+happens live.
 
 **Clickable cursor**: with stretch on (Hard, Smooth or Grain) click or drag on the waveform to move the cursor of
 all playing voices; in Normal mode the click also updates *Start*, so the following notes start from there. In
@@ -405,9 +453,11 @@ keeping its proportions.
     (moving sideways meanwhile scrolls); the wheel also zooms and horizontal scrolling moves the view. Double-clicking
     the waveform shows the whole sample again. At most 32 bytes across the full width: you can see the steps of
     single samples. A mostly sideways drag does its normal job instead (start, cursor, chop line).
-  - Normal: *LOOP* and *END* sit above the waveform (END hangs to the left of its line, so it does not overlap
-    LOOP), the *S* (start) flag sits inside the waveform, at the top. They are all grabbed by their box and dragged
-    without jumps; a click on the waveform moves the start. With One shot the loop is not used and its flags disappear.
+  - Normal: *END* always sits above the waveform (also without a loop and in One shot: after END the waveform has
+    dashed bands and does not play; double-clicking END puts it back at the end), *LOOP* only with the loop (END
+    hangs to the left of its line, so it does not overlap LOOP); the *S* (start) flag sits inside the waveform, at
+    the top. They are all grabbed by their box and dragged without jumps; a click on the waveform moves the start.
+    With One shot the loop is not used and the LOOP flag disappears.
   - Chop: the numbered chops. The (thick) lines can be dragged; double-clicking the waveform adds a chop,
     double-clicking (or right-clicking) a line deletes it; in Auto the dashed threshold can also be dragged up and down.
     Clicking a chop selects it: its *END* flag appears (draggable, double-click resets it); with
@@ -479,12 +529,12 @@ For a universal Mac build add `-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"`.
 
 **Amiga**: Model (A500/A1200, default A1200), LED filter, Voices (1..4, default 1), Output gain.
 **Sample**: Sampling rate (12 notes, default 24803 Hz), Input filter (Clean/Raw), Bits, Root key, Play mode (Normal/Chop),
-Start, Loop, Ping-pong loop, Loop start, Loop end, Reverse.
+Start, Loop, Ping-pong loop, Loop start, End (where the sample stops, and the loop end), Reverse.
 **Chops**: Affect (Group/Single), Chop mode (Auto/Regular/Manual), Regular steps (8/16/32), Auto threshold
 (dB), Auto sensitivity.
 **Pitch**: Finetune, Pitch (semitones; the root key is in the Sample group).
 **Volume envelope**: Note length (Gate/One shot), Attack, Decay, Sustain, Release, Velocity.
-**Time stretch**: Stretch on, Stretch mode (Hard/Smooth/Grain), Speed (0..1x), Grain / segment length, Grains,
+**Time stretch**: Stretch on, Stretch mode (Hard/Smooth/Grain), Speed (0..1x), Grain / segment length (default 50 ms), Grains,
 Spray, Cursor direction.
 **S950 filter**: Cutoff, Resonance (extra), Key track, Velocity > cutoff.
 **Generate**: Generate on, Temperature (0..1, default 0.3), Steps (8/16/32/64, default 64), Rate (1/8, 1/16, 1/32,

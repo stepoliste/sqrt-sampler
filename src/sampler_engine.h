@@ -37,7 +37,7 @@ struct SliceSettings {
     bool  reverse = false;
     bool  stretch = false;
     float speed = 1.0f;
-    float grainMs = 24.0f;
+    float grainMs = 50.0f;
     bool operator==(const SliceSettings& o) const
     { return pitch == o.pitch && reverse == o.reverse && stretch == o.stretch && speed == o.speed && grainMs == o.grainMs; }
     bool operator!=(const SliceSettings& o) const { return !(*this == o); }
@@ -65,7 +65,7 @@ struct EngineParams {
     bool  loop = true;
     bool  pingPong = false;          // loop forwards and backwards (backwards = a reversed copy in chip RAM)
     bool  reverse = false;           // play backwards: from the end (or loop end) down to Start (or the loop backwards)
-    float loopStart = 0.0f, loopEnd = 1.0f;
+    float loopStart = 0.0f, loopEnd = 1.0f;   // loopEnd = END: where the sample stops, and the loop end
     bool  oneShot = false;           // false = gate (note off releases), true = play the sample / slice to its end
     int   maxVoices = 4;             // 1..4 (Smooth stretch: at most 2)
 
@@ -76,7 +76,7 @@ struct EngineParams {
     // time stretch
     bool  stretchOn = false;
     float stretchSpeed = 1.0f;       // 0 = freeze .. 1 = original speed
-    float grainMs = 24.0f;           // segment / grain length
+    float grainMs = 50.0f;           // segment / grain length
     StretchMode stretchMode = StretchMode::Hard;
     int   grainCount = 4;            // Grain mode: grains mixed per voice (1..16)
     float sprayMs = 0.0f;            // Grain mode: random start offset around the cursor
@@ -157,12 +157,14 @@ public:
 private:
     enum class Stage { Attack, Decay, Sustain, Release, Off };
     enum class WinMode { Full, Tri, TriHalf, RampUp, RampDown, Silent };
-    struct Win { WinMode mode = WinMode::Full; double from = 1.0, p0 = 0.0; };
+    // fin / fout: Hard stretch, a short Copper fade at the start / end of the block (fraction
+    // of the block) where a splice could not continue the waveform (0 = none)
+    struct Win { WinMode mode = WinMode::Full; double from = 1.0, p0 = 0.0, fin = 0.0, fout = 0.0; };
     // when each DMA block plays (host-sample time), so the CPU can tell what another
     // channel is playing at a given moment (splice alignment for paired channels)
     struct Sched { uint32_t lc = 0, len = 0; double t0 = 0.0, dur = 0.0; bool valid = false; };
     struct ChanCtl {
-        int voice = -1; Win cur, pending; bool curNull = false, pendingNull = false;
+        int voice = -1; Win cur, pending, prevWin; bool curNull = false, pendingNull = false;
         uint32_t pendLc = 0, pendLen = 0;
         Sched prev, now;
     };
@@ -180,7 +182,7 @@ private:
         int  addPitch = 0, forceStretch = -1;   // sequencer steps (NoteOptions)
         float forceSpeed = -1.0f;
         bool seq = false;
-        float speed = 1.0f, grainMs = 24.0f;
+        float speed = 1.0f, grainMs = 50.0f;
         uint64_t age = 0;
         Stage stage = Stage::Off; double level = 0.0, relFrom = 0.0;
         int env64 = 0;
@@ -217,7 +219,11 @@ private:
     void advanceCursor(Voice& v, double bytes) const;
     double blockSeconds(int ch, uint32_t words) const;
     double srcByteAt(int ch, double t) const;
-    uint32_t alignSplice(uint32_t target, double refByte, uint32_t areaLo, uint32_t areaHi) const;
+    // junction: also keep the first bytes continuous (one channel: nothing hides the splice)
+    uint32_t alignSplice(uint32_t target, double refByte, uint32_t areaLo, uint32_t areaHi, bool junction = false) const;
+    // how much the splice would jump (8-bit units), minus motionTimes / 8 x the mean change per byte there
+    int  junctionStep(uint32_t lc, double refByte, int motionTimes) const;
+    bool scanlineVoices() const;
     int32_t alignGrain(const Voice& v, int self, int32_t target, int age0, int lenBytes, int32_t lo, int32_t hi, int32_t keep) const;
 
     // grain mode (software mixing into a chip-RAM double buffer)

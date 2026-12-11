@@ -164,10 +164,11 @@ uint32_t SamplerEngine::paramLoopStart() const
 
 uint32_t SamplerEngine::paramRegionEnd() const
 {
+    // END: where the sample stops (Gate and One shot), and the end of the loop when it loops
     const uint32_t E = sampleWords_;
-    if (!p_.loop || p_.oneShot) return E;
     const uint32_t le = 1 + uint32_t(std::lround(std::clamp(p_.loopEnd, 0.0f, 1.0f) * float(E - 1)));
-    return std::clamp(le, paramLoopStart() + 1, E);
+    const uint32_t lo = (p_.loop && !p_.oneShot) ? paramLoopStart() + 1 : 2u;
+    return std::clamp(le, std::min(lo, E), E);
 }
 
 uint32_t SamplerEngine::paramStartWord() const
@@ -290,7 +291,7 @@ void SamplerEngine::latch(int ch, const Block& b, WinMode mode)
     P.writeLC(b.null ? 0 : b.lc);            // word 0 is the zero word
     P.writeLEN(b.null ? 1 : b.len);
     auto& c = ctl_[size_t(ch)];
-    c.pending = Win{ mode, 1.0, 0.0 };
+    c.pending = Win{ mode, 1.0, 0.0, 0.0, 0.0 };
     c.pendingNull = b.null;
     c.pendLc = b.null ? 0 : b.lc;
     c.pendLen = b.null ? 1 : b.len;
@@ -327,7 +328,7 @@ double SamplerEngine::srcByteAt(int ch, double t) const
 // than short segments. In silence nothing is searched, and when the natural
 // continuation is (nearly) as good as the best match it is kept, so at speed 1
 // the playback stays exactly as recorded.
-uint32_t SamplerEngine::alignSplice(uint32_t target, double refByte, uint32_t areaLo, uint32_t areaHi) const
+uint32_t SamplerEngine::alignSplice(uint32_t target, double refByte, uint32_t areaLo, uint32_t areaHi, bool junction) const
 {
     const int32_t chipBytes = int32_t(chip_.size());
     const int32_t ref = int32_t(std::lround(refByte));      // may be odd: the partner plays any byte
@@ -363,8 +364,39 @@ uint32_t SamplerEngine::alignSplice(uint32_t target, double refByte, uint32_t ar
         const int D = amdf(c, bestD);
         if (D < bestD) { bestD = D; best = c; }
     }
-    if (natIn && natD <= bestD + bestD / 8 + L) best = nat;
-    return best;
+    if (natIn && natD <= bestD + bestD / 8 + L) return nat;
+    if (!junction || junctionStep(best, refByte, 8) <= 2) return best;     // already continuous
+    // One channel (Hard) and the best match would still jump: among the words that match about
+    // as well, take the one whose first bytes continue the last byte played (value and slope).
+    // Like putting a loop point on a zero crossing that goes the same way.
+    const int limit = bestD + bestD / 4 + L;
+    auto jcost = [&](uint32_t c) {
+        const int8_t* q = d + 2 * size_t(c);
+        const int a0 = int(q[0]) - int(r[0]), a1 = int(q[1]) - int(r[1]), a2 = int(q[2]) - int(r[2]);
+        return 4 * std::abs(a0) + 2 * std::abs(a1) + std::abs(a2) + std::abs((a1 - a0)) * 2;
+    };
+    int bestJ = jcost(best);
+    uint32_t pick = best;
+    for (uint32_t c = lo; c <= hi; ++c) {
+        const int J = jcost(c);
+        if (J >= bestJ) continue;
+        if (amdf(c, limit) < limit) { bestJ = J; pick = c; }
+    }
+    return pick;
+}
+
+int SamplerEngine::junctionStep(uint32_t lc, double refByte, int motionTimes) const
+{
+    const int32_t ref = int32_t(std::lround(refByte));
+    if (ref < 2 || ref + 2 >= int32_t(chip_.size()) || 2 * size_t(lc) + 2 >= chip_.size()) return 0;
+    const int8_t* d = chip_.data();
+    // jump between what would have followed and what follows instead, and how fast the
+    // signal moves there anyway (a step is only a click where the waveform is smooth)
+    const int jump = std::abs(int(d[2 * size_t(lc)]) - int(d[ref]));
+    int motion = 0;
+    for (int i = -4; i < 4; ++i)
+        if (ref + i - 1 >= 0 && ref + i + 1 < int32_t(chip_.size())) motion += std::abs(int(d[ref + i + 1]) - int(d[ref + i]));
+    return jump - (motionTimes * motion) / 64;    // minus motionTimes / 8 x the mean change per byte
 }
 
 // Grain version: the new grain fades in over what the other grains will play
@@ -638,6 +670,7 @@ void SamplerEngine::mixGrains(Voice& v, int ch, int half, double cursorNow)
 void SamplerEngine::onIrq(int ch)
 {
     ChanCtl& c = ctl_[size_t(ch)];
+    c.prevWin = c.cur;                    // still heard until the old block's last word is out
     c.cur = c.pending;
     c.curNull = c.pendingNull;
     // when the block just fetched will sound: after the word now playing, or (DMA start)
@@ -697,9 +730,23 @@ void SamplerEngine::onIrq(int ch)
                 const bool rev = inRevCopy(b.lc);
                 const uint32_t lo = rev ? revWord(r.end) : r.start;
                 const uint32_t hi = rev ? revWord(r.loop ? r.loopStart : r.first) : r.end;
-                b.lc = alignSplice(b.lc, ref, lo, hi);
+                b.lc = alignSplice(b.lc, ref, lo, hi, !v.paired);
                 b.len = std::max<uint32_t>(1, std::min<uint32_t>(grainWords(v), hi - b.lc));
             }
+            bool dip = false;
+            if (!v.paired && ref >= 0.0 && uint32_t(std::lround(ref * 0.5)) != b.lc)
+                dip = junctionStep(b.lc, ref, 12) > 4;     // jump > 1.5x the usual change + 4
+            latch(ch, b, v.paired ? WinMode::Tri : WinMode::Full);
+            if (dip) {
+                // no word continues the waveform here: the Copper list takes AUDxVOL down over the
+                // last ~1.5 ms of this block and up again over the first ~1.5 ms of the next, so
+                // the jump happens at volume 0 instead of clicking
+                const double secPerByte = double(P.period()) / clockHz(p_.clock);
+                const double fadeBytes = 0.0015 / secPerByte;
+                c.cur.fout = std::min(0.5, fadeBytes / std::max(2.0, double(P.blockLen()) * 2.0));
+                c.pending.fin = std::min(0.5, fadeBytes / std::max(2.0, double(b.len) * 2.0));
+            }
+            return;
         }
         latch(ch, b, v.paired ? WinMode::Tri : WinMode::Full);
     } else {
@@ -785,17 +832,23 @@ void SamplerEngine::doTick()
         const int per = writtenPeriod(noteToPeriod(v.trigger ? p_.rootKey : v.note, v.pitch));
         paula_[size_t(v.chA)].writePER(per);
         if (v.paired && v.chB >= 0) paula_[size_t(v.chB)].writePER(per);
-        if (!v.paired) paula_[size_t(v.chA)].writeVOL(v.env64);
+        if (!v.paired) paula_[size_t(v.chA)].writeVOL(int(std::lround(v.env64 * windowWeight(v.chA))));
         updateFilter(v);
     }
 }
 
 double SamplerEngine::windowWeight(int ch) const
 {
-    const Win& w = ctl_[size_t(ch)].cur;
-    const double p = std::clamp(paula_[size_t(ch)].blockProgress(), 0.0, 1.0);
+    const bool old = paula_[size_t(ch)].blockPending();
+    const Win& w = old ? ctl_[size_t(ch)].prevWin : ctl_[size_t(ch)].cur;
+    const double p = old ? 1.0 : std::clamp(paula_[size_t(ch)].blockProgress(), 0.0, 1.0);
     switch (w.mode) {
-        case WinMode::Full:    return 1.0;
+        case WinMode::Full: {
+            double g = 1.0;
+            if (w.fin > 0.0 && p < w.fin) g = p / w.fin;
+            if (w.fout > 0.0 && p > 1.0 - w.fout) g = std::min(g, (1.0 - p) / w.fout);
+            return std::clamp(g, 0.0, 1.0);
+        }
         case WinMode::Silent:  return 0.0;
         // linear: the Copper list steps AUDxVOL by whole units every line
         case WinMode::Tri:     return p < 0.5 ? 2.0 * p : 2.0 - 2.0 * p;
@@ -813,10 +866,21 @@ void SamplerEngine::doScanline()
 {
     // Copper-style volume writes once per video line (paired channels only)
     for (auto& v : voices_) {
-        if (!v.active || !v.paired) continue;
-        for (int ch : { v.chA, v.chB })
-            paula_[size_t(ch)].writeVOL(int(std::lround(v.env64 * windowWeight(ch))));
+        if (!v.active) continue;
+        if (v.paired) {
+            for (int ch : { v.chA, v.chB })
+                paula_[size_t(ch)].writeVOL(int(std::lround(v.env64 * windowWeight(ch))));
+        } else if (v.stretch && v.smode == StretchMode::Hard) {
+            paula_[size_t(v.chA)].writeVOL(int(std::lround(v.env64 * windowWeight(v.chA))));
+        }
     }
+}
+
+bool SamplerEngine::scanlineVoices() const
+{
+    for (const auto& v : voices_)
+        if (v.active && (v.paired || (v.stretch && v.smode == StretchMode::Hard))) return true;
+    return false;
 }
 
 // ------------------------------------------------------------------ voices
@@ -903,6 +967,7 @@ void SamplerEngine::setStretch(Voice& v, bool on)
     }
     // off: continue contiguously from the end of the segment now playing
     if (!v.paired) {
+        ctl_[size_t(v.chA)].cur.fout = 0.0;          // plain playback continues: no fade at the end
         if (!ctl_[size_t(v.chA)].curNull) latch(v.chA, normalBlock(v, A.blockEnd(), inRevCopy(A.blockEnd() - 1)), WinMode::Full);
         return;
     }
@@ -1032,8 +1097,7 @@ void SamplerEngine::render(float* outL, float* outR, int n)
     while (pos < n) {
         int seg = std::min(n - pos, kSeg);
         seg = std::min(seg, std::max(1, int(std::ceil(samplesPerTick_ - tickAcc_ - 1e-9))));
-        bool paired = false;
-        for (auto& v : voices_) paired |= (v.active && v.paired);
+        const bool paired = scanlineVoices();      // Copper volume writes once per line
         if (paired) seg = std::min(seg, std::max(1, int(std::ceil(samplesPerScan_ - scanAcc_ - 1e-9))));
 
         segT0_ = absTime_;

@@ -34,7 +34,11 @@ void PaulaChannel::writeVOL(int vol)
     if (vol > kMaxVolume) vol = kMaxVolume;
     if (vol == vol_) return;
     vol_ = vol;
-    schedulePwm(now_, 0.0);   // the comparator sees the new value at once
+    // the comparator sees the new value at once. The CPU writes between host samples, at
+    // now_ (the sample last output): one whole host sample before the next one. (With 0.0
+    // here every write moved a PWM edge by up to one host sample: a pulse of up to 20 us at
+    // full sample level, a click, whenever a write landed next to an edge.)
+    schedulePwm(now_, 1.0);
 }
 
 void PaulaChannel::schedulePwm(double t, double frac)

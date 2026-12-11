@@ -237,6 +237,15 @@ void WaveformView::paint (juce::Graphics& g)
             dottedLine (g, loopX0 + 0.5f, a.getY(), loopX0 + 0.5f, a.getBottom());
             dottedLine (g, loopX1 - 0.5f, a.getY(), loopX1 - 0.5f, a.getBottom());
         }
+        else if (proc.playMode() == 0 && proc.paramValue ("loopend") < 0.999f)
+        {
+            // END without a loop: the sample stops there, what follows is not played
+            g.setColour (ink);
+            dottedLine (g, loopX1 - 0.5f, a.getY(), loopX1 - 0.5f, a.getBottom());
+            g.setFillType (dither());
+            g.fillRect (juce::Rectangle<float> (loopX1, a.getY() + 1.0f, juce::jmax (0.0f, a.getRight() - loopX1), 4.0f));
+            g.fillRect (juce::Rectangle<float> (loopX1, a.getBottom() - 5.0f, juce::jmax (0.0f, a.getRight() - loopX1), 4.0f));
+        }
         // the selected chop, from its start to its END, banded like the loop
         if (trigger && sl != nullptr && juce::isPositiveAndBelow (selected, (int) sl->size()))
         {
@@ -398,11 +407,9 @@ void WaveformView::paint (juce::Graphics& g)
     }
     else if (! trigger)
     {
-        if (loopShown())
-        {
-            if (visibleX (loopX0)) flag (g, loopFlag(), "LOOP", drag == Drag::LoopStart);
-            if (visibleX (loopX1)) flag (g, endFlag(), "END", drag == Drag::LoopEnd);
-        }
+        if (loopShown() && visibleX (loopX0)) flag (g, loopFlag(), "LOOP", drag == Drag::LoopStart);
+        // END: where the sample stops, with or without the loop (in negative once moved)
+        if (visibleX (loopX1)) flag (g, endFlag(), "END", drag == Drag::LoopEnd || proc.paramValue ("loopend") < 0.999f);
         if (visibleX (startX)) flag (g, startFlag(), "S", true);
     }
 
@@ -421,7 +428,7 @@ void WaveformView::paint (juce::Graphics& g)
 
     juce::String hint;
     if (stretch) hint << "Click or drag sideways: cursor.  ";
-    else if (! trigger) hint << "Click: start.  Drag S, LOOP, END.  ";
+    else if (! trigger) hint << (loopShown() ? "Click: start.  Drag S, LOOP, END.  " : "Click: start.  Drag S and END (double-click END: back to the end).  ");
     if (trigger) hint << "Double-click: new chop, on a line: delete it.  Drag lines and END" << (autoSlicing() ? ", dotted line: threshold.  " : ".  ");
     hint << "Drag up/down: zoom" << (trigger ? " (double-click above the wave: all)." : ".");
 
@@ -446,10 +453,10 @@ WaveformView::Drag WaveformView::whatIsAt (juce::Point<float> p, int& markerInde
     {
         // the S flag sits inside the wave, LOOP and END above it; grab the flags by their boxes
         if (startFlag().expanded (2.0f).contains (p)) return Drag::Start;
-        if (loopShown() && inBand)
+        if (inBand)
         {
             const float l0 = fracToX (proc.paramValue ("loopstart")), l1 = fracToX (proc.paramValue ("loopend"));
-            const bool onLoop = loopFlag().expanded (1.0f).contains (p) || std::abs (p.x - l0) < 4.0f;
+            const bool onLoop = loopShown() && (loopFlag().expanded (1.0f).contains (p) || std::abs (p.x - l0) < 4.0f);
             const bool onEnd  = endFlag().expanded (1.0f).contains (p)  || std::abs (p.x - l1) < 4.0f;
             if (onLoop && onEnd) return std::abs (p.x - l0) < std::abs (p.x - l1) ? Drag::LoopStart : Drag::LoopEnd;
             if (onEnd)  return Drag::LoopEnd;
@@ -602,9 +609,9 @@ void WaveformView::mouseDrag (const juce::MouseEvent& e)
     {
         case Drag::Zoom:      zoomAround (zoomAnchor, e.position.x, zoomLen0 * std::exp ((e.position.y - pressAt.y) * -0.015f)); break;
         case Drag::Cursor:    proc.setCursor (f); break;
-        case Drag::Start:     setParam ("start", f); break;
+        case Drag::Start:     setParam ("start", juce::jmin (f, proc.paramValue ("loopend") - 0.001f)); break;
         case Drag::LoopStart: setParam ("loopstart", juce::jmin (f, proc.paramValue ("loopend") - 0.001f)); break;
-        case Drag::LoopEnd:   setParam ("loopend", juce::jmax (f, proc.paramValue ("loopstart") + 0.001f)); break;
+        case Drag::LoopEnd:   setParam ("loopend", juce::jmax (f, proc.paramValue (loopShown() ? "loopstart" : "start") + 0.001f)); break;
         case Drag::Marker:    if (dragMarker >= 0) dragMarker = proc.moveManualSlice (dragMarker, f); break;
         case Drag::ChopStart: if (dragMarker >= 0) dragMarker = proc.moveChopStart (dragMarker, f); break;
         case Drag::ChopEnd:   if (dragMarker >= 0) proc.moveChopEnd (dragMarker, f); break;
@@ -628,7 +635,7 @@ void WaveformView::mouseUp (const juce::MouseEvent&)
         // a click on the wave
         const float f = xToFrac (pressAt.x);
         if (clickAction == Drag::Cursor) proc.setCursor (f);
-        else if (clickAction == Drag::Start) { beginParam ("start"); setParam ("start", f); }
+        else if (clickAction == Drag::Start) { beginParam ("start"); setParam ("start", juce::jmin (f, proc.paramValue ("loopend") - 0.001f)); }
         if (proc.playMode() == 1)
             if (const int i = proc.sliceAt (f); i >= 0) proc.selectSlice (i);
     }
@@ -657,6 +664,17 @@ void WaveformView::mouseDoubleClick (const juce::MouseEvent& e)
         }
         else                                        setView (0.0f, 1.0f);
         pressPending = false;                      // the second click is not a click on the wave
+    }
+    else if (at == Drag::LoopEnd)
+    {
+        // END back to the end of the sample
+        endParam();
+        beginParam ("loopend");
+        setParam ("loopend", 1.0f);
+        endParam();
+        drag = Drag::None;
+        pressPending = false;
+        repaint();
     }
     else if (plotArea().contains (e.position))
         setView (0.0f, 1.0f);

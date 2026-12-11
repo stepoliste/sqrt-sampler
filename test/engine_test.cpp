@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -185,6 +186,25 @@ int main(int argc, char** argv)
         double mean = 0; for (size_t i = 24000; i < o.size(); ++i) mean += o[i]; mean /= 24000.0;
         const double expect = 100.0 / 128.0 * 21.0 / 64.0;
         CHECK(std::fabs(mean - expect) < 0.002, "PWM volume 21/64: mean %.4f (expected %.4f)", mean, expect);
+    }
+    {
+        // volume written once per scanline (Copper fades): the output follows it smoothly, with
+        // no pulse when a write lands next to a PWM edge
+        std::vector<int8_t> mem(2 * 4096, 100);
+        PaulaChannel ch; ch.init(3, nullptr, nullptr); ch.setClock(kPaulaClockPAL, fs, kLineCckPAL); ch.reset();
+        ch.setMemory(mem.data(), 4096);
+        ch.writeLC(0); ch.writeLEN(4096); ch.writePER(300); ch.writeVOL(32); ch.dmaOn();
+        const double spl = fs / 15625.0;
+        double acc = 0.0; int line = 0;
+        std::vector<float> o; float x = 0.0f;
+        for (int i = 0; i < 48000; ++i) {
+            ch.renderBlock(&x, 1); o.push_back(x);
+            acc += 1.0;
+            while (acc >= spl) { acc -= spl; ++line; ch.writeVOL(int(std::lround(32.0 + 31.0 * std::sin(2.0 * M_PI * line / 400.0)))); }
+        }
+        double worst = 0.0;
+        for (size_t i = 4800; i + 3 < o.size(); ++i) worst = std::max(worst, double(std::fabs(o[i + 3] - 3.0f * o[i + 2] + 3.0f * o[i + 1] - o[i])));
+        CHECK(worst < 0.03, "volume written every scanline: no pulses (largest 3rd difference %.4f)", worst);
     }
 
     // ---- 1. period -> frequency, ProTracker table -------------------------
@@ -444,6 +464,31 @@ int main(int argc, char** argv)
         CHECK(s2 < 1e-3 && shot.second == 0, "one shot ignores the loop and ends with the sample (%.4f, %d voices left)", s2, shot.second);
     }
     {
+        // END without a loop: Gate (key held) and One shot both stop at END; with the loop, END is the loop end
+        auto play = [&](bool oneShot, bool loop, double holdSecs) {
+            SamplerEngine e; EngineParams p;
+            p.attack = 0.0f; p.sustain = 1.0f; p.release = 0.02f; p.oneShot = oneShot; p.loop = loop;
+            p.loopStart = 0.25f; p.loopEnd = 0.5f;
+            e.setParams(p); e.prepare(fs); e.setSample(cycleSample(32, 200));   // 0.77 s, END at 0.385 s
+            e.noteOn(60, 127);
+            std::vector<float> y; float hi = 0.0f;
+            for (int i = 0; i < int(fs * 1.2) / 64; ++i) {
+                if (i == int(fs * holdSecs) / 64) e.noteOff(60);
+                const auto b = renderMono(e, 64);
+                y.insert(y.end(), b.begin(), b.end());
+                for (int k = 0; k < 4; ++k) hi = std::max(hi, e.vis().ch[k].play.load());
+            }
+            return std::make_pair(y, hi);
+        };
+        const auto gate = play(false, false, 1.1), shot = play(true, false, 0.05), looped = play(false, true, 1.1);
+        const double gBefore = rms(gate.first, size_t(fs * 0.30), size_t(fs * 0.37)), gAfter = rms(gate.first, size_t(fs * 0.42), size_t(fs * 1.0));
+        const double sBefore = rms(shot.first, size_t(fs * 0.30), size_t(fs * 0.37)), sAfter = rms(shot.first, size_t(fs * 0.42), size_t(fs * 1.0));
+        const double lLate = rms(looped.first, size_t(fs * 0.9), size_t(fs * 1.0));
+        CHECK(gBefore > 0.05 && gAfter < 1e-3 && sBefore > 0.05 && sAfter < 1e-3 && lLate > 0.05 && looped.second < 0.51f,
+              "END at 0.5 without the loop: Gate %.3f then %.4f, One shot %.3f then %.4f; with the loop it keeps going (%.3f), never past %.3f",
+              gBefore, gAfter, sBefore, sAfter, lLate, looped.second);
+    }
+    {
         // ping-pong: the play position runs back down inside the loop, without jumping to loop start
         SamplerEngine e; EngineParams p;
         p.sustain = 1.0f; p.loop = true; p.pingPong = true; p.loopStart = 0.5f; p.loopEnd = 1.0f;
@@ -557,6 +602,43 @@ int main(int argc, char** argv)
         }
     }
 
+
+    // ---- 6c. splices do not click: Hard (one channel) and Smooth (Copper cross-fades) ----
+    {
+        SourceAudio src; src.rate = 44100.0;
+        src.mono.resize(size_t(src.rate * 3.0));
+        for (size_t i = 0; i < src.mono.size(); ++i) {
+            const double t = double(i) / src.rate; double v = 0.0;
+            for (double f0 : { 130.81, 164.81, 196.00 })
+                for (int k = 1; k <= 6; ++k) v += std::sin(2 * M_PI * f0 * k * t + k * 0.7 + f0) / k;
+            src.mono[i] = float(0.25 * v);
+        }
+        BuildSettings bs; bs.samplePeriod = 143;                    // 24803 Hz
+        const auto smp = buildAmigaSample(src, bs);
+        auto worst3 = [&](bool stretch, StretchMode m, float speed, float len) {
+            SamplerEngine e; EngineParams p;
+            p.model = AmigaModel::A1200; p.stretchMode = m; p.loop = true; p.maxVoices = 1;
+            p.attack = 0.0f; p.sustain = 1.0f; p.grainMs = len; p.stretchOn = stretch; p.stretchSpeed = speed; p.sampleStart = 0.1f;
+            e.setParams(p); e.prepare(fs); e.setSample(smp);
+            e.noteOn(60, 127);
+            const auto y = renderMono(e, int(fs * 2.5));
+            double w = 0.0;
+            for (size_t i = size_t(fs * 0.5); i + 3 < y.size(); ++i)
+                w = std::max(w, double(std::fabs(y[i + 3] - 3.0f * y[i + 2] + 3.0f * y[i + 1] - y[i])));
+            return w;
+        };
+        const double ref = worst3(false, StretchMode::Hard, 1.0f, 50.0f);
+        double hard = 0.0, smooth = 0.0;
+        for (float sp : { 0.5f, 0.25f })
+            for (float len : { 24.0f, 50.0f }) {
+                const double h = worst3(true, StretchMode::Hard, sp, len), sm = worst3(true, StretchMode::Smooth, sp, len);
+                if (std::getenv("SQS_VERBOSE")) std::printf("      %.2fx %2.0f ms: Hard %.3f Smooth %.3f\n", sp, len, h, sm);
+                hard = std::max(hard, h); smooth = std::max(smooth, sm);
+            }
+        // (version 0.8: Hard 0.41, Smooth 1.9 - every Copper volume write could make a pulse)
+        CHECK(hard < 2.5 * ref && smooth < 1.5 * ref, "chord stretched at 0.5x / 0.25x, LENGTH 24 / 50 ms: largest 3rd difference Hard %.3f, Smooth %.3f (plain playback %.3f)",
+              hard, smooth, ref);
+    }
 
     // ---- 7. pitch knob, also for Trigger slices ------------------------------
     {

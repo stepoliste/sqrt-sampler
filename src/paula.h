@@ -64,6 +64,8 @@ public:
     uint32_t blockEnd()    const { return blockStart_ + blockLen_; }
     double   playingByte() const { return double(curWord_) * 2.0 + double(byte_); }
     double   blockProgress() const;
+    // the next block is latched (interrupt done) but the last word of the old one still sounds
+    bool     blockPending() const { return pendingBlock_; }
     // read-only timing for the CPU side: in the audio interrupt, whether it is the one of a
     // DMA start (its first word is never played), and how many host samples from the one
     // being rendered until the word now playing has finished (when the new block sounds)

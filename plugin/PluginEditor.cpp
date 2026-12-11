@@ -117,11 +117,13 @@ void SqrtSamplerEditor::buildRows()
         auto& pp = toggle ("pingpong", "PING-PONG");
         pp.setTooltip ("Ping-pong: the loop plays forwards, then backwards");
         auto& ls = knob ("loopstart", "LOOP START");
-        auto& le = knob ("loopend", "LOOP END");
+        auto& le = knob ("loopend", "END");
+        le.setTooltip ("END: where the sample stops (Gate and One shot), and the end of the loop when it loops."
+                       " Also the END flag above the wave");
         auto& rev = toggle ("reverse", "REVERSE");
         rev.setTooltip ("Reverse: from the end down to Start, or the loop backwards (Chop: the chop backwards)");
         playControls = { &start, &loop, &pp, &ls, &le };
-        loopControls = { &loop, &pp, &ls, &le };
+        loopControls = { &loop, &pp, &ls };
         pingPongControls = { &pp };
 
         auto& affect = choice ("affect", "AFFECT");

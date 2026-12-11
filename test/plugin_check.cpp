@@ -277,6 +277,24 @@ int main (int argc, char** argv)
                 const float s1 = value ("start");
                 okDrag = std::abs (e1 - 0.5f) < 0.01f && std::abs (l1 - 0.35f) < 0.01f && std::abs (s1 - 0.1f) < 0.01f;
                 std::printf ("mouse: END -> %.3f, LOOP -> %.3f, S -> %.3f: %s\n", e1, l1, s1, okDrag ? "ok" : "FAILED");
+
+                // without the loop END stays: its flag is there, it drags, double-click puts it back at the end
+                setParam (*proc, "loop", 0.0f);
+                setParam (*proc, "notemode", 1);          // One shot
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+                dragFlag ({ xOf (0.5f) - 8.0f, band }, 0.2f * w);                        // END: 0.5 -> 0.7
+                const float e2 = value ("loopend");
+                wv->repaint();
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+                snapshot (*ed, "editor_end.png");
+                wv->mouseDoubleClick (mouseEv (wv, { xOf (e2) - 8.0f, band }, { xOf (e2) - 8.0f, band }, false, 2));
+                const float e3 = value ("loopend");
+                const bool okEnd = std::abs (e2 - 0.7f) < 0.01f && e3 > 0.999f && std::abs (value ("grain") - 50.0f) < 0.01f;
+                std::printf ("END without the loop (One shot): dragged -> %.3f, double-click -> %.3f, LENGTH default %.0f ms: %s\n",
+                             e2, e3, value ("grain"), okEnd ? "ok" : "FAILED");
+                okDrag = okDrag && okEnd;
+                setParam (*proc, "loop", 1.0f);
+                setParam (*proc, "notemode", 0);
             }
             if (! okDrag) ++failures;
         }

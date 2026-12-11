@@ -96,7 +96,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout SqrtSamplerProcessor::create
     smp->addChild (std::make_unique<APB> (juce::ParameterID { "pingpong", 3 }, "Ping-pong loop", false));
     smp->addChild (std::make_unique<APB> (juce::ParameterID { "reverse", 5 }, "Reverse", false));
     smp->addChild (std::make_unique<APF> (juce::ParameterID { "loopstart", 1 }, "Loop start", juce::NormalisableRange<float> (0.0f, 1.0f), 0.0f, fmt (3)));
-    smp->addChild (std::make_unique<APF> (juce::ParameterID { "loopend", 1 }, "Loop end", juce::NormalisableRange<float> (0.0f, 1.0f), 1.0f, fmt (3)));
+    smp->addChild (std::make_unique<APF> (juce::ParameterID { "loopend", 1 }, "End", juce::NormalisableRange<float> (0.0f, 1.0f), 1.0f, fmt (3)));
     l.add (std::move (smp));
 
     auto sl = grp ("slices", "Chops");
@@ -127,7 +127,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout SqrtSamplerProcessor::create
                                          juce::StringArray { "Hard", "Smooth", "Grain" }, 0));
     st->addChild (std::make_unique<APF> (juce::ParameterID { "speed", 2 }, "Speed", juce::NormalisableRange<float> (0.0f, 1.0f, 0.001f), 1.0f, fmt (2, "x")));
     juce::NormalisableRange<float> gr (5.0f, 500.0f, 1.0f); gr.setSkewForCentre (60.0f);
-    st->addChild (std::make_unique<APF> (juce::ParameterID { "grain", 1 }, "Grain / segment length (ms)", gr, 24.0f, fmt (0)));
+    st->addChild (std::make_unique<APF> (juce::ParameterID { "grain", 1 }, "Grain / segment length (ms)", gr, 50.0f, fmt (0)));
     st->addChild (std::make_unique<API> (juce::ParameterID { "grains", 1 }, "Grains", 1, 16, 4));
     juce::NormalisableRange<float> sp (0.0f, 2000.0f, 1.0f); sp.setSkewForCentre (150.0f);
     st->addChild (std::make_unique<APF> (juce::ParameterID { "spray", 1 }, "Spray (ms)", sp, 0.0f, fmt (0)));
