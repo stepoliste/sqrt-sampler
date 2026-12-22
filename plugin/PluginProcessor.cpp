@@ -88,9 +88,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout SqrtSamplerProcessor::create
     auto smp = grp ("sample", "Sample");
     smp->addChild (std::make_unique<APC> (juce::ParameterID { "srate", 2 }, "Sampling rate", rateNames(), 9));
     smp->addChild (std::make_unique<APC> (juce::ParameterID { "quality", 1 }, "Input filter", juce::StringArray { "Clean", "Raw (no filter)" }, 0));
-    smp->addChild (std::make_unique<API> (juce::ParameterID { "bits", 1 }, "Bits", 1, 8, 8));
+    smp->addChild (std::make_unique<APC> (juce::ParameterID { "format", 9 }, "Format", juce::StringArray { "Paula 8-bit", "S950 12-bit" }, 0));
     smp->addChild (std::make_unique<API> (juce::ParameterID { "root", 1 }, "Root key", 0, 127, 60, noteName()));
     smp->addChild (std::make_unique<APC> (juce::ParameterID { "playmode", 1 }, "Play mode", juce::StringArray { "Normal", "Chop" }, 0));
+    smp->addChild (std::make_unique<APB> (juce::ParameterID { "hold", 8 }, "Hold", false));
     smp->addChild (std::make_unique<APF> (juce::ParameterID { "start", 1 }, "Start", juce::NormalisableRange<float> (0.0f, 1.0f), 0.0f, fmt (3)));
     smp->addChild (std::make_unique<APB> (juce::ParameterID { "loop", 1 }, "Loop", true));
     smp->addChild (std::make_unique<APB> (juce::ParameterID { "pingpong", 3 }, "Ping-pong loop", false));
@@ -132,6 +133,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout SqrtSamplerProcessor::create
     juce::NormalisableRange<float> sp (0.0f, 2000.0f, 1.0f); sp.setSkewForCentre (150.0f);
     st->addChild (std::make_unique<APF> (juce::ParameterID { "spray", 1 }, "Spray (ms)", sp, 0.0f, fmt (0)));
     st->addChild (std::make_unique<APC> (juce::ParameterID { "direction", 1 }, "Cursor direction", juce::StringArray { "Forward", "Backward", "Ping-pong" }, 0));
+    st->addChild (std::make_unique<APF> (juce::ParameterID { "grit", 8 }, "Hard grit", juce::NormalisableRange<float> (0.0f, 1.0f), 0.5f, fmt (2)));
     l.add (std::move (st));
 
     auto f = grp ("filter", "S950 filter");
@@ -309,7 +311,7 @@ sqs::BuildSettings SqrtSamplerProcessor::currentBuildSettings() const
     b.paulaClock = sqs::kPaulaClockPAL;      // PAL machine
     b.quality = getI (apvts, "quality") == 0 ? sqs::ResampleQuality::Clean : sqs::ResampleQuality::Raw;
     b.normalize = true;                      // always normalised (8 bits are precious)
-    b.bits = getI (apvts, "bits");
+    b.bits = getI (apvts, "format") == 1 ? 12 : 8;   // Paula 8 bit / Akai S950 12 bit
     return b;
 }
 
@@ -951,8 +953,10 @@ bool SqrtSamplerProcessor::loadSampleFile (const juce::File& file)
 juce::String SqrtSamplerProcessor::getSampleInfo() const
 {
     if (built == nullptr) return {};
-    juce::String s = juce::String (built->rate, 1) + " Hz, " + juce::String ((int) (built->data.size() - 2)) + " bytes ("
-                   + juce::String ((double) (built->data.size() - 2) / built->rate, 2) + " s)";
+    const int n = (int) (built->data.size() - 2);
+    juce::String s = juce::String (built->rate, 1) + " Hz, "
+                   + (built->bits == 12 ? juce::String (n) + " samples at 12 bit (" : juce::String (n) + " bytes (")
+                   + juce::String ((double) n / built->rate, 2) + " s)";
     if (slices != nullptr && playMode() == 1) s << ", " << (int) slices->size() << " slices";
     return s;
 }
@@ -990,6 +994,7 @@ sqs::EngineParams SqrtSamplerProcessor::readParams() const
     p.stretchSpeed = getF (apvts, "speed");
     p.grainMs = getF (apvts, "grain");
     p.stretchMode = (sqs::StretchMode) juce::jlimit (0, 2, getI (apvts, "stmode"));
+    p.hardGrit = getF (apvts, "grit");
     p.grainCount = getI (apvts, "grains");
     p.sprayMs = getF (apvts, "spray");
     p.direction = (sqs::GrainDirection) juce::jlimit (0, 2, getI (apvts, "direction"));
@@ -1040,6 +1045,7 @@ void SqrtSamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
         playingPattern = s;
     }
     engine.setParams (readParams());
+    engine.setHold (getB (apvts, "hold"));
 
     const int n = buffer.getNumSamples();
     float* L = buffer.getWritePointer (0);

@@ -169,11 +169,11 @@ int main (int argc, char** argv)
     setParam (*proc, "stretch", 0.0f);
 
     // sample conversion settings are applied by the message-thread timer
-    setParam (*proc, "bits", 4);
+    setParam (*proc, "format", 1);
     setParam (*proc, "srate", 0);
     juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
     peak = render (*proc, 2.0, chord);
-    std::printf ("4-bit, lowest rate rebuild (%s): peak %.3f\n", sp0->getSampleInfo().toRawUTF8(), peak);
+    std::printf ("S950 12-bit, lowest rate rebuild (%s): peak %.3f\n", sp0->getSampleInfo().toRawUTF8(), peak);
     if (peak <= 0.01f) ++failures;
     setParam (*proc, "srate", 3);
 
@@ -219,12 +219,12 @@ int main (int argc, char** argv)
     auto* a = dynamic_cast<SqrtSamplerProcessor*> (proc.get());
     auto* b = dynamic_cast<SqrtSamplerProcessor*> (proc2.get());
     const bool same = a->getSampleInfo() == b->getSampleInfo() && a->getSampleName() == b->getSampleName()
-                   && b->apvts.getRawParameterValue ("bits")->load() == 4.0f;
+                   && b->apvts.getRawParameterValue ("format")->load() == 1.0f;
     std::printf ("state round trip (%d bytes): %s\n", (int) state.getSize(), same ? "ok" : "FAILED");
     if (! same) ++failures;
 
     // editor snapshots: trigger view, then grain view while a note plays
-    setParam (*proc, "bits", 8);
+    setParam (*proc, "format", 0);
     setParam (*proc, "thresh", -12.0f);
     juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
     for (int pass = 0; pass < 3; ++pass)

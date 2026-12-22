@@ -88,6 +88,10 @@ void SqrtSamplerEditor::buildRows()
     chopTab = &make<RetroButton> ("CHOP");
     chopTab->bindChoice (param ("playmode"), 1);
     chopTab->setTooltip ("One chop per key, from the root key up; drag the chop starts and the END of the selected chop");
+    holdTab = &make<RetroButton> ("HOLD");
+    holdTab->bindToggle (param ("hold"));
+    holdTab->setTooltip ("Hold: a key keeps playing after you let it go (the same key again starts it over)."
+                         " Switch off to release the held notes");
     stretchTab = &make<RetroButton> ("STRETCH");
     stretchTab->bindToggle (param ("stretch"));
     stretchTab->setTooltip ("Time stretch on / off (works live)");
@@ -101,11 +105,14 @@ void SqrtSamplerEditor::buildRows()
         rate.setTooltip ("Sampling rate in Hz, as ProTracker notes: C-1 4144 .. C-2 8287 .. C-3 16574 .. B-3 31388 (PAL)."
                          " Notes keep playing at the same pitch when you change it");
         auto& filter = choice ("quality", "INPUT FILTER");
+        auto& format = choice ("format", "FORMAT");
+        format.setTooltip ("Paula 8-bit: signed bytes, as on the Amiga.  S950 12-bit: 12-bit samples and DAC, like the Akai S950"
+                           " (16 times finer steps, 24 dB less quantisation noise); everything else stays the same");
         auto& pitch = knob ("pitch", "PITCH");
         pitch.setTooltip ("Pitch in semitones, on top of the keys (chops too)");
         rows[0] = Row {
             { &panel ("Amiga"), { { &model, nullptr, 1.3f, true }, { &toggle ("led", "LED") }, { &voices }, { &knob ("gain", "GAIN dB") } } },
-            { &panel ("Sample"), { { &rate }, { &filter, nullptr, 1.6f, true }, { &knob ("bits", "BITS") } } },
+            { &panel ("Sample"), { { &rate }, { &filter, nullptr, 1.45f, true }, { &format, nullptr, 1.45f, true } } },
             { &panel ("Pitch"), { { &knob ("root", "ROOT") }, { &knob ("finetune", "FINETUNE") }, { &pitch } } },
         };
     }
@@ -160,10 +167,14 @@ void SqrtSamplerEditor::buildRows()
         auto& grains = knob ("grains", "GRAINS");
         auto& spray = knob ("spray", "SPRAY ms");
         grainControls = { &dir, &grains, &spray };
+        auto& grit = knob ("grit", "GRIT");
+        grit.setTooltip ("Hard: how the segments are cut. 0 = matched to the waveform (clean),"
+                         " 1 = on a fixed grid like the Akai samplers (metallic, stuttering; short LENGTH = ring-mod tone)");
+        hardControls = { &grit };
         stretchPanel = &panel ("Time Stretch");
         rows[2] = Row {
             { stretchPanel, { { &on }, { &mode, &dir, 1.9f, true }, { &knob ("speed", "SPEED") }, { &knob ("grain", "LENGTH ms") },
-                              { &grains }, { &spray } } },
+                              { &grit }, { &grains }, { &spray } } },
             { &panel ("S950 Filter"), { { &knob ("cutoff", "CUTOFF") }, { &knob ("reso", "RESO") }, { &knob ("keytrack", "KEY") },
                                         { &knob ("fvel", "VEL>CUT") } } },
         };
@@ -193,6 +204,8 @@ void SqrtSamplerEditor::layoutTop()
     header.removeFromRight (12);
     chopTab->setBounds (header.removeFromRight (78).reduced (3, 1));
     normalTab->setBounds (header.removeFromRight (78).reduced (3, 1));
+    header.removeFromRight (12);
+    holdTab->setBounds (header.removeFromRight (78).reduced (3, 1));
 }
 
 // ---- GENERATE: the chop sequencer, below everything, closed by default ---------------------
@@ -358,6 +371,7 @@ void SqrtSamplerEditor::timerCallback()
         dimAll (regularControls, slice == 1);
     }
     dimAll (grainControls, grain);
+    dimAll (hardControls, proc.stretchMode() == 0);
     stretchPanel->setInverted (proc.stretchOn());
     playPanel->setInverted (! trigger);
     slicePanel->setInverted (trigger);

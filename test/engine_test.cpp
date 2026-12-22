@@ -231,10 +231,10 @@ int main(int argc, char** argv)
         e.render(y.data(), y.data(), 2000);
         ch = -1; for (int c = 0; c < 4; ++c) if (e.channelPeriod(c) == 1712) ch = c;
         CHECK(ch >= 0, "C-0 (extended range) uses period 1712");
-        e.killAll(); e.noteOn(60 + 30, 127);   // far above B-3 -> 113
+        e.killAll(); e.noteOn(60 + 30, 127);   // F#-4, above B-3: F#-3's period 151, every 2nd byte
         e.render(y.data(), y.data(), 2000);
-        ch = -1; for (int c = 0; c < 4; ++c) if (e.channelPeriod(c) == 113) ch = c;
-        CHECK(ch >= 0, "notes above B-3 stop at period 113");
+        ch = -1; for (int c = 0; c < 4; ++c) if (e.channelPeriod(c) == 151 && e.channelSkip(c) == 1) ch = c;
+        CHECK(ch >= 0, "F#-4 (above B-3) uses period 151 with SKIP 1");
     }
 
     // ---- 2. zero-order-hold images must be there (no interpolation) ------
@@ -299,7 +299,7 @@ int main(int argc, char** argv)
             { "demo_a500_hard",    ResampleQuality::Clean, 8, StretchMode::Hard,   false, AmigaModel::A500,  PlayMode::Normal },
             { "demo_a1200_smooth", ResampleQuality::Clean, 8, StretchMode::Smooth, false, AmigaModel::A1200, PlayMode::Normal },
             { "demo_grain_led",    ResampleQuality::Raw,   8, StretchMode::Grain,  true,  AmigaModel::A500,  PlayMode::Normal },
-            { "demo_4bit_s950",    ResampleQuality::Clean, 4, StretchMode::Grain,  false, AmigaModel::A500,  PlayMode::Normal },
+            { "demo_s950_12bit",   ResampleQuality::Clean, 12, StretchMode::Grain,  false, AmigaModel::A500,  PlayMode::Normal },
             { "demo_trigger",      ResampleQuality::Clean, 8, StretchMode::Hard,   false, AmigaModel::A500,  PlayMode::Trigger },
         };
         for (const auto& var : vars) {
@@ -312,7 +312,7 @@ int main(int argc, char** argv)
             p.grainMs = 80.0f; p.stretchSpeed = 0.25f;
             p.grainCount = 6; p.sprayMs = 40.0f; p.direction = GrainDirection::PingPong;
             const std::string name = var.name;
-            if (name == "demo_4bit_s950") { p.cutoff = 55; p.resonance = 0.5f; p.direction = GrainDirection::Backward; }
+            if (name == "demo_s950_12bit") { p.cutoff = 55; p.resonance = 0.5f; p.direction = GrainDirection::Backward; }
             if (name == "demo_trigger") { p.attack = 0.0f; p.release = 0.05f; }
             e.setParams(p); e.prepare(fs); e.setSample(smp);
             auto slices = std::make_shared<std::vector<uint32_t>>(computeSlices(*smp, SliceMode::Regular, 8, 0.5f, -30.0f, {}));
@@ -615,9 +615,9 @@ int main(int argc, char** argv)
         }
         BuildSettings bs; bs.samplePeriod = 143;                    // 24803 Hz
         const auto smp = buildAmigaSample(src, bs);
-        auto worst3 = [&](bool stretch, StretchMode m, float speed, float len) {
+        auto worst3 = [&](bool stretch, StretchMode m, float speed, float len, float grit = 0.0f) {
             SamplerEngine e; EngineParams p;
-            p.model = AmigaModel::A1200; p.stretchMode = m; p.loop = true; p.maxVoices = 1;
+            p.model = AmigaModel::A1200; p.stretchMode = m; p.hardGrit = grit; p.loop = true; p.maxVoices = 1;
             p.attack = 0.0f; p.sustain = 1.0f; p.grainMs = len; p.stretchOn = stretch; p.stretchSpeed = speed; p.sampleStart = 0.1f;
             e.setParams(p); e.prepare(fs); e.setSample(smp);
             e.noteOn(60, 127);
@@ -628,16 +628,20 @@ int main(int argc, char** argv)
             return w;
         };
         const double ref = worst3(false, StretchMode::Hard, 1.0f, 50.0f);
-        double hard = 0.0, smooth = 0.0;
+        double hard = 0.0, smooth = 0.0, gritty[2] = { 0.0, 0.0 };
         for (float sp : { 0.5f, 0.25f })
             for (float len : { 24.0f, 50.0f }) {
                 const double h = worst3(true, StretchMode::Hard, sp, len), sm = worst3(true, StretchMode::Smooth, sp, len);
-                if (std::getenv("SQS_VERBOSE")) std::printf("      %.2fx %2.0f ms: Hard %.3f Smooth %.3f\n", sp, len, h, sm);
+                const double g5 = worst3(true, StretchMode::Hard, sp, len, 0.5f), g1 = worst3(true, StretchMode::Hard, sp, len, 1.0f);
+                if (std::getenv("SQS_VERBOSE")) std::printf("      %.2fx %2.0f ms: Hard %.3f (GRIT 0.5 %.3f, 1 %.3f) Smooth %.3f\n", sp, len, h, g5, g1, sm);
                 hard = std::max(hard, h); smooth = std::max(smooth, sm);
+                gritty[0] = std::max(gritty[0], g5); gritty[1] = std::max(gritty[1], g1);
             }
         // (version 0.8: Hard 0.41, Smooth 1.9 - every Copper volume write could make a pulse)
         CHECK(hard < 2.5 * ref && smooth < 1.5 * ref, "chord stretched at 0.5x / 0.25x, LENGTH 24 / 50 ms: largest 3rd difference Hard %.3f, Smooth %.3f (plain playback %.3f)",
               hard, smooth, ref);
+        CHECK(gritty[0] < 2.5 * ref && gritty[1] < 2.5 * ref, "Hard with GRIT 0.5 / 1 does not click either: largest 3rd difference %.3f / %.3f (plain playback %.3f)",
+              gritty[0], gritty[1], ref);
     }
 
     // ---- 7. pitch knob, also for Trigger slices ------------------------------
@@ -905,6 +909,168 @@ int main(int argc, char** argv)
         CHECK(p0 == 428 && p1 == 214 && pos2 > 0.33f && pos2 < 0.376f && cur3 > 0.37f && cur3 < 0.38f && p0b == 856,
               "single: slice 1 %d, slice 2 +12 -> %d, slice 3 reversed (at %.3f), slice 4 frozen (cursor %.3f), selected slice follows PITCH -> %d",
               p0, p1, pos2, cur3, p0b);
+    }
+
+
+    // ---- 11. notes above B-3: octave copies + SKIP, in tune all the way up -------------
+    {
+        auto sineSmp = [](double f, double f2, double a2, ResampleQuality q) {
+            SourceAudio src; src.rate = 44100.0;
+            src.mono.resize(size_t(src.rate * 2.0));
+            for (size_t i = 0; i < src.mono.size(); ++i) {
+                const double t = double(i) / src.rate;
+                src.mono[i] = float(0.5 * std::sin(2 * M_PI * f * t) + a2 * std::sin(2 * M_PI * f2 * t));
+            }
+            BuildSettings bs; bs.samplePeriod = 143; bs.quality = q;          // 24803 Hz: sampling note G-3
+            return buildAmigaSample(src, bs);
+        };
+        auto freqOf = [&](std::vector<float> y, size_t from) {
+            // low-pass first (two 6 kHz biquads): the ZOH images of a low period would add crossings
+            const double k = std::tan(M_PI * 6000.0 / fs), q = 0.7071, nrm = 1.0 / (1.0 + k / q + k * k);
+            const double b0 = k * k * nrm, b1 = 2.0 * b0, a1 = 2.0 * (k * k - 1.0) * nrm, a2 = (1.0 - k / q + k * k) * nrm;
+            for (int pass = 0; pass < 2; ++pass) {
+                double x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+                for (auto& v : y) { const double o = b0 * v + b1 * x1 + b0 * x2 - a1 * y1 - a2 * y2; x2 = x1; x1 = v; y2 = y1; y1 = o; v = float(o); }
+            }
+            int zc = 0; double first = 0, last = 0;
+            for (size_t i = from; i + 1 < y.size(); ++i)
+                if (y[i] <= 0 && y[i + 1] > 0) {
+                    const double x = double(i) + y[i] / (y[i] - y[i + 1]);     // interpolated crossing
+                    if (!zc) first = x; last = x; ++zc;
+                }
+            return zc > 1 ? (zc - 1) * fs / (last - first) : 0.0;
+        };
+        const auto smp = sineSmp(220.0, 0.0, 0.0, ResampleQuality::Clean);
+        double worstCents = 0.0, prev = 0.0;
+        bool rising = true;
+        int maxSkip = 0;
+        for (int semi = 0; semi <= 48; semi += 1) {
+            SamplerEngine e; EngineParams p;
+            p.model = AmigaModel::A1200; p.loop = true; p.sustain = 1.0f; p.attack = 0.0f;
+            e.setParams(p); e.prepare(fs); e.setSample(smp);
+            e.noteOn(60 + semi, 127);
+            const auto y = renderMono(e, int(fs * 0.5));
+            const double f = freqOf(y, size_t(fs * 0.1));
+            maxSkip = std::max(maxSkip, e.channelSkip(0));
+            // what the table asks for: the source frequency x sampling period / period per source byte
+            const double expect = 220.0 * 143.0 / e.notePeriod(60 + semi);
+            const double ideal = 220.0 * std::pow(2.0, semi / 12.0);
+            worstCents = std::max(worstCents, std::fabs(1200.0 * std::log2(f / expect)));
+            if (std::fabs(1200.0 * std::log2(expect / ideal)) > 20.0) rising = false;      // the PT table is within a few cents
+            if (f <= prev * 1.03) rising = false;                                           // every semitone goes up
+            if (std::getenv("SQS_VERBOSE")) std::printf("      +%d: %.2f Hz (period %.2f, expected %.2f), skip %d\n", semi, f, e.notePeriod(60 + semi), expect, e.channelSkip(0));
+            prev = f;
+        }
+        CHECK(rising && worstCents < 3.0 && maxSkip >= 3,
+              "keys root .. root+48 (G-3 sample, B-3 is root+4): every semitone higher, within %.2f cents of the period, up to SKIP %d",
+              worstCents, maxSkip);
+
+        // octave copies: a partial near Nyquist must not fold back when bytes are skipped
+        auto aliasDb = [&](ResampleQuality q) {
+            const auto s2 = sineSmp(300.0, 10500.0, 0.4, q);
+            SamplerEngine e; EngineParams p;
+            p.model = AmigaModel::A1200; p.loop = true; p.sustain = 1.0f; p.attack = 0.0f;
+            e.setParams(p); e.prepare(fs); e.setSample(s2);
+            e.noteOn(72, 127);                       // +12: period 143 with SKIP 1
+            const auto y = renderMono(e, int(fs));
+            const double rate = kPaulaClockPAL / 143.0;
+            const double alias = 2.0 * (rate * 0.5 - 10500.0);          // 10.5 kHz folded at rate / 4, played 2x
+            return 20.0 * std::log10(toneLevel(y, size_t(fs * 0.2), alias, fs) / toneLevel(y, size_t(fs * 0.2), 600.0, fs));
+        };
+        const double clean = aliasDb(ResampleQuality::Clean), raw = aliasDb(ResampleQuality::Raw);
+        CHECK(clean < -50.0 && raw > -30.0, "one octave above B-3, alias of a 10.5 kHz partial: Clean %.1f dB (octave copy), Raw %.1f dB (bytes skipped)",
+              clean, raw);
+
+        // stretch above B-3: in tune and clean in every mode (timing of SKIP blocks, grain mixer skip)
+        const StretchMode modes[] = { StretchMode::Hard, StretchMode::Smooth, StretchMode::Grain };
+        const char* names[] = { "Hard", "Smooth", "Grain" };
+        double worstHnr = 1e9, worstC = 0.0;
+        for (int m = 0; m < 3; ++m) {
+            SamplerEngine e; EngineParams p;
+            p.model = AmigaModel::A1200; p.loop = true; p.sustain = 1.0f; p.attack = 0.0f;
+            p.stretchOn = true; p.stretchMode = modes[m]; p.stretchSpeed = 0.5f; p.grainMs = 60.0f; p.sampleStart = 0.1f;
+            e.setParams(p); e.prepare(fs); e.setSample(smp);
+            e.noteOn(60 + 24, 127);                                   // two octaves up: SKIP 2
+            const auto y = renderMono(e, int(fs * 2.0));
+            const double expect = 220.0 * 143.0 / e.notePeriod(84);
+            const double f = freqOf(y, size_t(fs * 0.3));
+            const double h = hnrDb(y, size_t(fs * 0.3), expect, fs);
+            if (std::getenv("SQS_VERBOSE")) std::printf("      %s +24 at 0.5x: %.2f Hz (expected %.2f), %.1f dB\n", names[m], f, expect, h);
+            worstHnr = std::min(worstHnr, h);
+            worstC = std::max(worstC, std::fabs(1200.0 * std::log2(f / expect)));
+        }
+        CHECK(worstHnr > 20.0 && worstC < 5.0, "stretch 0.5x two octaves above the root (SKIP 2), Hard / Smooth / Grain: within %.2f cents, harmonics at least %.1f dB above the noise",
+              worstC, worstHnr);
+    }
+
+    // ---- 12. HOLD ------------------------------------------------------------------
+    {
+        SamplerEngine e; EngineParams p;
+        p.model = AmigaModel::A1200; p.loop = true; p.sustain = 1.0f; p.release = 0.05f; p.maxVoices = 4;
+        e.setParams(p); e.prepare(fs); e.setSample(cycleSample(32, 400));
+        e.setHold(true);
+        e.noteOn(60, 127); renderMono(e, 4800); e.noteOff(60);
+        const double held = rms(renderMono(e, int(fs * 0.5)), 0, size_t(fs * 0.5));
+        e.noteOn(60, 127); renderMono(e, int(fs * 0.2)); e.noteOff(60);     // the same key again: starts over
+        const int voicesAgain = e.activeVoices();
+        e.noteOn(64, 127); renderMono(e, 4800); e.noteOff(64);
+        renderMono(e, int(fs * 0.2));
+        const int twoKeys = e.activeVoices();
+        e.setHold(false);
+        renderMono(e, int(fs * 0.2));
+        const double after = rms(renderMono(e, int(fs * 0.1)), 0, size_t(fs * 0.1));
+        CHECK(held > 0.1 && voicesAgain == 1 && twoKeys == 2 && after < 1e-3 && e.activeVoices() == 0,
+              "HOLD: key released and still playing (%.3f), same key again -> %d voice, two keys -> %d, HOLD off -> silent (%.5f, %d voices)",
+              held, voicesAgain, twoKeys, after, e.activeVoices());
+    }
+
+
+    // ---- 13. formats: Paula 8 bit, S950 12 bit -----------------------------------------
+    {
+        SourceAudio src; src.rate = 44100.0;
+        src.mono.resize(size_t(src.rate * 6.0   /* +12 plays it twice as fast: no loop seam in the window */));
+        for (size_t i = 0; i < src.mono.size(); ++i)
+            src.mono[i] = float(std::sin(2 * M_PI * 220.0 * double(i) / src.rate) * (i < 10 ? 1.0 : 0.25));   // quiet sine (one loud click to normalise on)
+        // signal / noise up to 11 kHz with a 4-term Blackman-Harris window (Hann leaks above -55 dB)
+        auto snrDb = [&](const std::vector<float>& x, size_t from, double f0) {
+            const size_t N = 65536;
+            std::vector<double> re(N), im(N, 0.0);
+            for (size_t i = 0; i < N; ++i) {
+                const double t = 2 * M_PI * double(i) / double(N - 1);
+                re[i] = x[from + i] * (0.35875 - 0.48829 * std::cos(t) + 0.14128 * std::cos(2 * t) - 0.01168 * std::cos(3 * t));
+            }
+            fft(re, im);
+            double h = 0, r = 0;
+            for (size_t k = 1; k < N / 2; ++k) {
+                const double fr = double(k) * fs / double(N);
+                if (fr >= 11000.0) break;
+                if (fr < 30.0) continue;
+                const double en = re[k] * re[k] + im[k] * im[k];
+                const double nearest = std::round(fr / f0);
+                (nearest >= 1 && std::fabs(fr - nearest * f0) < 6.0 ? h : r) += en;
+            }
+            return 10.0 * std::log10(h / std::max(1e-30, r));
+        };
+        double snr[2][3];
+        const char* what[3] = { "plain", "grain 1x", "+12 over B-3" };
+        for (int f = 0; f < 2; ++f) {
+            BuildSettings bs; bs.samplePeriod = 143; bs.bits = f == 0 ? 8 : 12;
+            const auto smp = buildAmigaSample(src, bs);
+            for (int m = 0; m < 3; ++m) {
+                SamplerEngine e; EngineParams p;
+                p.model = AmigaModel::A1200; p.loop = true; p.sustain = 1.0f; p.attack = 0.0f; p.sampleStart = 0.05f;
+                if (m == 1) { p.stretchOn = true; p.stretchMode = StretchMode::Grain; p.stretchSpeed = 1.0f; p.grainMs = 60.0f; p.grainCount = 2; }
+                e.setParams(p); e.prepare(fs); e.setSample(smp);
+                const int note = m == 2 ? 72 : 60;
+                e.noteOn(note, 127);
+                const auto y = renderMono(e, int(fs * 2.0));
+                snr[f][m] = snrDb(y, size_t(fs * 0.4), 220.0 * 143.0 / e.notePeriod(note));
+            }
+        }
+        bool better = true;
+        for (int m = 0; m < 3; ++m) better &= snr[1][m] > snr[0][m] + 15.0;
+        CHECK(better, "S950 12 bit vs Paula 8 bit, sine at -12 dB: plain %.1f / %.1f dB, %s %.1f / %.1f dB, %s %.1f / %.1f dB",
+              snr[1][0], snr[0][0], what[1], snr[1][1], snr[0][1], what[2], snr[1][2], snr[0][2]);
     }
 
     std::printf(failures ? "\n%d check(s) FAILED\n" : "\nall checks passed\n", failures);

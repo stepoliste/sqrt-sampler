@@ -3,7 +3,8 @@
 //
 //  MIDI -> voice allocation (4 Paula channels, hard-panned L R R L)
 //       -> per tick (50 Hz PAL VBlank by default): volume envelope (0..64) and
-//          period (ProTracker table + finetune, pitch wheel rounded to whole periods)
+//          period (ProTracker table + finetune, pitch wheel rounded to whole periods;
+//          above B-3 an octave copy at period / 2^k with SKIP k, see paula.h)
 //       -> per scanline (Copper rate, 15625 Hz): AUDxVOL cross-fades (Smooth stretch)
 //       -> audio interrupt per DMA block: next AUDxLC/AUDxLEN (sample chaining,
 //          loops, slices, time-stretch segments, software-mixed grain buffers)
@@ -78,6 +79,10 @@ struct EngineParams {
     float stretchSpeed = 1.0f;       // 0 = freeze .. 1 = original speed
     float grainMs = 50.0f;           // segment / grain length
     StretchMode stretchMode = StretchMode::Hard;
+    // Hard: 0 = splices matched to the waveform over +-20 ms (clean), 1 = cut on the read
+    // head's grid like the Akai samplers (metallic, stuttering), only nudged +-0.6 ms to the
+    // word that continues the last byte (the Copper dip covers what still jumps)
+    float hardGrit = 0.0f;
     int   grainCount = 4;            // Grain mode: grains mixed per voice (1..16)
     float sprayMs = 0.0f;            // Grain mode: random start offset around the cursor
     GrainDirection direction = GrainDirection::Forward;
@@ -139,6 +144,11 @@ public:
     void noteOn(int note, int velocity, const NoteOptions& opt);
     void noteOff(int note);
     void sustainPedal(bool down);
+    // HOLD (latch): while on, released keys keep sounding, as with the pedal down; a held key
+    // played again starts over. Off: the held notes are released (unless the pedal holds them).
+    // Sequencer notes are not held.
+    void setHold(bool on);
+    bool hold() const { return hold_; }
     void pitchBend(float v) { bend_ = v; }      // -1..1 = +-2 semitones
     void allNotesOff();
     void killAll();
@@ -150,11 +160,16 @@ public:
     const EngineVis& vis() const { return vis_; }
     int  activeVoices() const;
     int  channelPeriod(int ch) const { return paula_[size_t(ch)].period(); }
+    int  channelSkip(int ch) const { return paula_[size_t(ch)].skip(); }
+    // the pitch a note plays at, as the period of one source byte (CCK, can be below 113)
+    double notePeriod(int note) const { const ChanPitch c = writtenPeriod(noteToPeriod(note, p_.pitch)); return double(c.per) / double(1 << c.skip); }
     int  channelVolume(int ch) const { return paula_[size_t(ch)].volume(); }
     uint64_t starvedWords(int ch) const { return paula_[size_t(ch)].starvedWords(); }
     double tickRateHz() const;
 
 private:
+    // what goes to the channel for a pitch: AUDxPER and SKIP (octave copy) - period / 2^skip
+    struct ChanPitch { int per = 428; int skip = 0; };
     enum class Stage { Attack, Decay, Sustain, Release, Off };
     enum class WinMode { Full, Tri, TriHalf, RampUp, RampDown, Silent };
     // fin / fout: Hard stretch, a short Copper fade at the start / end of the block (fraction
@@ -180,6 +195,7 @@ private:
         int  note = 60, vel = 100, vel64 = 64, chA = -1, chB = -1, dir = 1;
         int  pitch = 0, sliceIdx = -1;
         int  addPitch = 0, forceStretch = -1;   // sequencer steps (NoteOptions)
+        int  grainSkip = 0;                      // Grain: source bytes per mixed byte = 2^grainSkip
         float forceSpeed = -1.0f;
         bool seq = false;
         float speed = 1.0f, grainMs = 50.0f;
@@ -220,7 +236,9 @@ private:
     double blockSeconds(int ch, uint32_t words) const;
     double srcByteAt(int ch, double t) const;
     // junction: also keep the first bytes continuous (one channel: nothing hides the splice)
-    uint32_t alignSplice(uint32_t target, double refByte, uint32_t areaLo, uint32_t areaHi, bool junction = false) const;
+    // searchSec: how far the search reaches each way (20 ms = a whole period of a low note)
+    uint32_t alignSplice(uint32_t target, double refByte, uint32_t areaLo, uint32_t areaHi, bool junction = false,
+                         double searchSec = 0.020) const;
     // how much the splice would jump (8-bit units), minus motionTimes / 8 x the mean change per byte there
     int  junctionStep(uint32_t lc, double refByte, int motionTimes) const;
     bool scanlineVoices() const;
@@ -240,8 +258,10 @@ private:
     GrainDirection grainDirection(const Voice& v) const;   // reverse flips the cursor direction
     double grainSign(const Voice& v) const;
 
-    int  noteToPeriod(int note, int semis) const;
-    int  writtenPeriod(int basePeriod) const;
+    ChanPitch noteToPeriod(int note, int semis) const;
+    ChanPitch writtenPeriod(ChanPitch base) const;
+    void applyPitch(Voice& v);                    // AUDxPER + SKIP of the voice's channel(s)
+    void setOctaveMemory();
     void doTick();
     void doScanline();
     void updateFilter(Voice& v);
@@ -262,6 +282,8 @@ private:
     std::shared_ptr<const std::vector<SliceSettings>> sliceSet_;
     int sampleNote_ = 12;                         // PT note of the sample's period (C-2 = 428)
     std::vector<int8_t> chip_;                    // 2 MB chip RAM
+    std::vector<uint8_t> chipLo_;                 // S950 12 bit: low 4 bits of every chip byte
+    bool fine_ = false;                           // the sample is 12 bit
     uint32_t sampleWords_ = 2, mixBase_ = 0;
     uint32_t revBase_ = 0;                        // reversed copy of the sample (ping-pong loops)
     bool revOk_ = false;
@@ -274,7 +296,7 @@ private:
     float chBuf_[4][kSeg] {};
     uint64_t ageCounter_ = 0;
     int rr_ = 0;
-    bool pedal_ = false;
+    bool pedal_ = false, hold_ = false;
     float bend_ = 0.0f;
     double tickAcc_ = 0.0, samplesPerTick_ = 960.0;
     double segT0_ = 0.0, absTime_ = 0.0;         // host-sample clock for the block schedule

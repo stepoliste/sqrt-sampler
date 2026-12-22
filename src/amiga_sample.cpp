@@ -39,11 +39,57 @@ std::vector<float> resampleRaw(const std::vector<float>& x, double inRate, doubl
     return y;
 }
 
-int8_t truncateBits(int v, int bits)
+// Half-band low-pass (cutoff fs/4), Kaiser-windowed sinc, 63 taps (beta 8: ~80 dB stop band)
+struct HalfBand {
+    static constexpr int M = 31;
+    double h[M + 1];          // h[0] = centre, h[i] = h[-i]
+    HalfBand()
+    {
+        auto bessel0 = [](double x) { double s = 1.0, t = 1.0; for (int k = 1; k < 30; ++k) { t *= (x / (2.0 * k)) * (x / (2.0 * k)); s += t; } return s; };
+        const double beta = 8.0;
+        double sum = 0.0;
+        for (int i = 0; i <= M; ++i) {
+            const double a = M_PI * 0.5 * i;
+            const double sinc = i == 0 ? 1.0 : std::sin(a) / a;
+            const double r = double(i) / double(M + 1);
+            const double w = bessel0(beta * std::sqrt(1.0 - r * r)) / bessel0(beta);
+            h[i] = 0.5 * sinc * w;
+            sum += (i == 0 ? 1.0 : 2.0) * h[i];
+        }
+        for (double& v : h) v /= sum;
+    }
+};
+
+// One octave further down: the half-band stretched by `dil` (a trous: taps dil samples
+// apart). Applied to a signal already band-limited by the previous octaves it cuts at
+// fs / (4 dil) and its images fall where that signal is already empty.
+std::vector<float> halfBandDilated(const std::vector<float>& x, int dil)
 {
-    if (bits >= 8) return int8_t(v);
-    const int mask = ~((1 << (8 - bits)) - 1);
-    return int8_t(v & mask);            // two's complement: rounds toward -infinity
+    static const HalfBand hb;
+    const long n = long(x.size());
+    std::vector<float> y(x.size());
+    for (long i = 0; i < n; ++i) {
+        double acc = hb.h[0] * x[size_t(i)];
+        for (int k = 1; k <= HalfBand::M; k += 2) {           // even taps (but the centre) are zero
+            const long a = i - long(k) * dil, b = i + long(k) * dil;
+            acc += hb.h[k] * ((a >= 0 ? x[size_t(a)] : 0.0f) + (b < n ? x[size_t(b)] : 0.0f));
+        }
+        y[size_t(i)] = float(acc);
+    }
+    return y;
+}
+
+// ADC: round to nearest. 8 bit: -128..127. 12 bit: -2048..2047, stored as the top 8 bits
+// (arithmetic shift, so the 8-bit view is the 12-bit value truncated) and the low 4.
+inline void quantise(double v, bool twelve, int8_t& hi, uint8_t& lo)
+{
+    if (!twelve) {
+        const int q = std::max(-128, std::min(127, int(std::lround(v * 128.0))));
+        hi = int8_t(q); lo = 0;
+        return;
+    }
+    const int q = std::max(-2048, std::min(2047, int(std::lround(v * 2048.0))));
+    hi = int8_t(q >> 4); lo = uint8_t(q & 15);
 }
 
 } // namespace
@@ -66,18 +112,42 @@ std::shared_ptr<AmigaSample> buildAmigaSample(const SourceAudio& src, const Buil
     // must fit in chip RAM (2 MB, A1200), together with the zero word
     if (y.size() > kMaxSampleBytes - 4) y.resize(kMaxSampleBytes - 4);
 
+    const bool twelve = st.bits >= 12;
+    out->bits = twelve ? 12 : 8;
     out->data.assign(2, 0);             // the ProTracker zero word
     out->data.reserve(y.size() + 4);
-    const int bits = std::max(1, std::min(8, st.bits));
+    if (twelve) { out->lo.assign(2, 0); out->lo.reserve(y.size() + 4); }
     for (float v : y) {
-        // 8-bit ADC: round to nearest, -128..127
-        int q = int(std::lround(double(v) * gain * 128.0));
-        q = std::max(-128, std::min(127, q));
-        out->data.push_back(truncateBits(q, bits));
+        int8_t hi; uint8_t lo;
+        quantise(double(v) * gain, twelve, hi, lo);
+        out->data.push_back(hi);
+        if (twelve) out->lo.push_back(lo);
     }
     if (out->data.size() & 1) out->data.push_back(0);
     if (out->data.size() < 4) out->data.resize(4, 0);   // at least one real word
+    if (twelve) out->lo.resize(out->data.size(), 0);
     out->words = uint32_t(out->data.size() / 2);
+
+    // octave copies (Clean only: "Raw" has no anti-alias filter anywhere)
+    if (st.quality == ResampleQuality::Clean && !y.empty()) {
+        const size_t nb = out->data.size();
+        std::vector<float> x(nb, 0.0f);
+        for (size_t i = 0; i < y.size() && i + 2 < nb; ++i) x[i + 2] = y[i] * gain;   // same place as data
+        for (int k = 1; k <= AmigaSample::kOctaves; ++k) {
+            x = halfBandDilated(x, 1 << (k - 1));
+            auto& o = out->octave[k - 1];
+            auto& ol = out->octaveLo[k - 1];
+            o.assign(nb * 2, 0);
+            if (twelve) ol.assign(nb * 2, 0);
+            for (size_t i = 2; i < nb; ++i) {
+                uint8_t lo;
+                quantise(double(x[i]), twelve, o[i], lo);
+                if (twelve) ol[i] = lo;
+            }
+            for (size_t i = 0; i < nb; ++i) o[nb + i] = o[nb - 1 - i];    // the reversed copy after it
+            if (twelve) for (size_t i = 0; i < nb; ++i) ol[nb + i] = ol[nb - 1 - i];
+        }
+    }
     return out;
 }
 

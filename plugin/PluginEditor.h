@@ -82,10 +82,11 @@ private:
     RetroButton* normalTab = nullptr;
     RetroButton* chopTab = nullptr;
     RetroButton* stretchTab = nullptr;
+    RetroButton* holdTab = nullptr;
     Panel* playPanel = nullptr;
     Panel* slicePanel = nullptr;
     Panel* stretchPanel = nullptr;
-    std::vector<juce::Component*> playControls, loopControls, pingPongControls, sliceControls, grainControls,
+    std::vector<juce::Component*> playControls, loopControls, pingPongControls, sliceControls, grainControls, hardControls,
                                   autoControls, regularControls;
     std::vector<PanelRow> rows[3];
 

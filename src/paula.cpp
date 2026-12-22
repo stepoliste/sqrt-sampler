@@ -19,12 +19,13 @@ void PaulaChannel::reset()
 {
     dmaEnabled_ = restartPending_ = false;
     state_ = State::Idle;
-    pt_ = 0; wlen_ = 1; hold_ = pbuf_ = 0; holdAddr_ = curWord_ = 0;
+    pt_ = 0; wlen_ = 1; hold_ = pbuf_ = 0; holdLo_ = pbufLo_ = 0; holdAddr_ = curWord_ = 0;
     fresh_ = fetchReload_ = pendingBlock_ = false;
     byte_ = 0; blockStart_ = 0; blockLen_ = 1; bytesInBlock_ = 0; starved_ = 0;
+    fetchSkip_ = holdSkip_ = curSkip_ = 0;
     tSample_ = tFetch_ = tPwm_ = kNever;
     pwmRef_ = now_; pwmFrameEnd_ = now_ + 64.0; pwmOn_ = false;
-    raw_ = 0; vol_ = 0; level_ = 0.0f;
+    raw_ = rawLo_ = 0; vol_ = 0; level_ = 0.0f;
     blep_.reset();
 }
 
@@ -98,13 +99,15 @@ void PaulaChannel::startDma(double t)
     pendingBlock_ = false;
     tFetch_ = kNever;
     fetchReload_ = true;
+    fetchSkip_ = skip_;
     tFetch_ = slotHpos_ + std::ceil((t - slotHpos_) / lineCck_ + 1e-9) * lineCck_ + 1.0;
 }
 
 void PaulaChannel::request(double t)
 {
     if (tFetch_ != kNever) return;          // a request is already pending
-    fetchReload_ = (wlen_ == 1);            // LEN ran out: next fetch reloads LC
+    fetchSkip_ = skip_;                     // SKIP as it is when the word is asked for
+    fetchReload_ = (wlen_ <= (1u << fetchSkip_));   // LEN ran out: next fetch reloads LC
     // next DMA slot of this channel strictly after t, data usable 1 CCK later
     tFetch_ = slotHpos_ + std::ceil((t - slotHpos_) / lineCck_ + 1e-9) * lineCck_ + 1.0;
 }
@@ -116,25 +119,27 @@ void PaulaChannel::onFetch(double t, double frac)
     const bool reload = fetchReload_;
     if (reload) pt_ = regLC_;
     const uint16_t data = readWord(pt_);
+    const uint8_t dataLo = readLow(pt_);
     const uint32_t addr = pt_;
-    ++pt_;
+    const uint32_t step = 1u << fetchSkip_;
+    pt_ += step;
 
     switch (state_) {
         case State::First:
-            if (wlen_ != 1) --wlen_;
-            hold_ = data; holdAddr_ = addr;
+            wlen_ = wlen_ > step ? wlen_ - step : 1;
+            hold_ = data; holdLo_ = dataLo; holdAddr_ = addr; holdSkip_ = fetchSkip_;
             state_ = State::Second;
             if (irq_) irq_(irqCtx_, idx_);
             request(t);
             break;
         case State::Second:
             if (reload) { blockStart_ = regLC_; }
-            hold_ = data; holdAddr_ = addr;
-            pbuf_ = data; curWord_ = addr;           // the first word is gone
+            hold_ = data; holdLo_ = dataLo; holdAddr_ = addr; holdSkip_ = fetchSkip_;
+            pbuf_ = data; pbufLo_ = dataLo; curWord_ = addr; curSkip_ = holdSkip_;   // the first word is gone
             state_ = State::Out;
             byte_ = 0;
             pwmRef_ = t;                             // volume counter restarts
-            raw_ = int8_t(pbuf_ >> 8);
+            raw_ = int8_t(pbuf_ >> 8); rawLo_ = pbufLo_ >> 4;
             ++bytesInBlock_;
             schedulePwm(t, frac);
             tSample_ = t + double(period_);
@@ -147,11 +152,13 @@ void PaulaChannel::onFetch(double t, double frac)
                 blockLen_ = regLEN_;
                 pendingBlock_ = true;
                 if (irq_) irq_(irqCtx_, idx_);
-            } else {
+            } else if (step == 1) {
                 wlen_ = (wlen_ - 1) & 0xFFFFu;
                 if (wlen_ == 0) wlen_ = 65536;
+            } else {
+                wlen_ = wlen_ > step ? wlen_ - step : 1;
             }
-            hold_ = data; holdAddr_ = addr;
+            hold_ = data; holdLo_ = dataLo; holdAddr_ = addr; holdSkip_ = fetchSkip_;
             fresh_ = true;
             break;
         case State::Idle:
@@ -163,7 +170,7 @@ void PaulaChannel::onSampleEnd(double t, double frac)
 {
     if (byte_ == 0) {                            // high byte done -> low byte
         byte_ = 1;
-        raw_ = int8_t(pbuf_ & 0xFF);
+        raw_ = int8_t(pbuf_ & 0xFF); rawLo_ = pbufLo_ & 15;
         ++bytesInBlock_;
         updateLevel(frac);
         tSample_ = t + double(period_);          // period read at every sample start
@@ -185,14 +192,14 @@ void PaulaChannel::onSampleEnd(double t, double frac)
     }
     if (fresh_) {
         fresh_ = false;
-        pbuf_ = hold_; curWord_ = holdAddr_;
+        pbuf_ = hold_; pbufLo_ = holdLo_; curWord_ = holdAddr_; curSkip_ = holdSkip_;
         if (pendingBlock_) { pendingBlock_ = false; bytesInBlock_ = 0; }
         request(t);
     } else {
         ++starved_;                              // DMA too slow: same word again
     }
     byte_ = 0;
-    raw_ = int8_t(pbuf_ >> 8);
+    raw_ = int8_t(pbuf_ >> 8); rawLo_ = pbufLo_ >> 4;
     ++bytesInBlock_;
     updateLevel(frac);
     tSample_ = t + double(period_);
@@ -229,7 +236,7 @@ void PaulaChannel::renderBlock(float* out, int n)
 
 double PaulaChannel::blockProgress() const
 {
-    const double total = 2.0 * double(blockLen_);
+    const double total = 2.0 * double(fetches(blockLen_, skip_));
     if (total <= 0.0) return 0.0;
     double inSample = 0.0;
     if (state_ == State::Out && tSample_ != kNever)

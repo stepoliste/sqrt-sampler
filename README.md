@@ -16,6 +16,15 @@ mixer in chip RAM.
 The interface is in the 1-bit classic Macintosh style (black and white, Chicago font), like SQRT machine: see
 section 6.
 
+**Version 0.10**: notes **above ProTracker's B-3** keep rising (before, they stopped: with the sample
+at 24803 Hz already 4 semitones above the ROOT). From there up the note plays from an **octave copy** of the sample,
+reading one byte every 2, 4, 8... (like OctaMED's multi-octave instruments), filtered so it does not alias. New
+**HOLD** button above the waveform: the note keeps playing after the key is released. New **GRIT** knob (Time
+Stretch, Hard only, default 0.5): from 0 (the clean Hard of 0.9) to 1 (joins on a fixed grid like the Akais: metallic,
+stuttering), always without clicks. **BITS** (1..8) is replaced by **FORMAT**: **Paula 8-bit** (as before, fixed
+8 bits) or **S950 12-bit** (12-bit samples and DAC like the Akai S950: quantisation noise 24 dB lower).
+See sections 3, 5 and 7.
+
 **Version 0.9**: time stretch no longer clicks. In Smooth (and on every volume change) there was a mistake in the
 emulation of Paula's PWM volume; in Hard the "CPU" picks joins that continue the waveform and, where there are none,
 dips the volume for a moment with the Copper. **LENGTH** defaults to **50 ms** (was 24). **END** also works without
@@ -144,8 +153,14 @@ On the A1200 the 34.4 kHz low-pass is only applied when the host runs at 88.2 kH
 
 Conversion happens where it happened on the Amiga, i.e. **on the sample in memory**, before Paula.
 
-- **Signed 8-bit PCM only** (the Fibonacci codec was removed).
-- **Sampling rate** (*RATE Hz*, a number box like BITS and ROOT): 12 choices, each one a ProTracker note,
+- **FORMAT** (0.10): **Paula 8-bit**, signed 8-bit PCM as on the Amiga, or **S950 12-bit**, 12-bit PCM
+  like the Akai S950. The 12-bit format is not an Amiga one: chip RAM still holds the 8-bit bytes (the truncated
+  12 bits, the ones the "CPU" uses to choose joins and that the waveform shows) plus a parallel plane with the low
+  4 bits of every byte, at the same addresses. The channel DAC outputs 12 bits, the grain mixer sums at 12 bits and the
+  octave copies carry the low 4 bits too; everything else (periods, DMA, PWM volume, filters) is unchanged. Measured
+  on a sine at −12 dB: 75.6 dB signal-to-noise against 51.6 at 8 bits, also in Grain and one octave above B-3. The
+  Fibonacci codec was removed; so was reduction below 8 bits (BITS 1..8 up to 0.9).
+- **Sampling rate** (*RATE Hz*, a number box like ROOT): 12 choices, each one a ProTracker note,
   hence an integer Paula period (rate = PAL clock / period). Changing it while playing no longer detunes notes:
   the new sample replaces the old one at the same position and the voice moves to its note's period.
 
@@ -166,7 +181,7 @@ Conversion happens where it happened on the Amiga, i.e. **on the sample in memor
 
   The higher the rate, the fewer notes remain above the root before B-3 (period 113): the same trade-off as back then.
 - **Input filter**: *Clean* (windowed sinc) or *Raw* (no anti-aliasing, like cheap parallel-port samplers).
-- **Normalize** always on (no longer an option), then **Bits** 1..8: two's-complement truncation (68000 arithmetic shift, rounds towards −∞).
+- **Normalize** always on (no longer an option), then quantisation to the nearest value (−128..127 or −2048..2047).
 - As in ProTracker the first word of the sample is zero. Maximum length 2 MB − 4 KB (all of an A1200's chip RAM
   minus the space for the grain mixer). Conversion runs on the message thread; the audio thread picks up the new
   sample lock-free.
@@ -293,7 +308,8 @@ played; switching off, the next block continues contiguously.
 
 - **Hard (4 voices)**: DMA segments one after another on a single channel, the tracker sound (9xx offset). Since
   version 0.9 the "CPU" picks every join so that the waveform continues, and where that is not possible it lowers the
-  volume for about 1.5 ms on both sides of the join (Copper), so it does not click.
+  volume for about 1.5 ms on both sides of the join (Copper), so it does not click. **GRIT** (0.10) sets how far the
+  CPU searches: see "Version 0.10: GRIT" below.
 - **Smooth (2 voices)**: every voice uses a **pair of channels** (0+3, 1+2) with segments
   offset by half a segment, and crossfades written into the volume registers once per video line (15 625 Hz), as
   the Copper would. Volume quantised to 64 levels.
@@ -439,6 +455,21 @@ Chop the cursor stays inside the note's chop.
 
 Changing the stretch or playback mode stops the playing notes (the number of voices changes).
 
+### Version 0.10: GRIT (Akai-style Hard)
+
+In 0.9 Hard searched for the best join within ±20 ms: enough to always find a whole period of the waveform, so the
+result was very clean. Akai samplers (S950, S1000) instead cut fixed-length pieces wherever the head is, without
+aligning them to the waveform: every join is a small phase jump at the segment rate, and that is where the metallic,
+stuttering sound of jungle breaks comes from (long segments: echoes; short ones: a ring-modulator-like tone).
+
+**GRIT** narrows the search: the window is 0.6 ms + 19.4 ms × (1 − GRIT)². At 0 it is the Hard of 0.9; at 0.5 it
+searches within about ±5 ms (bass notes no longer find their period and buzz, highs stay clean); at 1 it stays on the
+grid and moves only ±0.6 ms towards the word that continues the value and slope of the last byte. The Copper lowers
+the volume where the jump is still large, so **there are no clicks** at any value (largest third difference on a
+chord at 0.5x and 0.25x: 0.113 at GRIT 0.5, 0.135 at 1, against 0.150 for 0.9's Hard and 0.090 for normal playback).
+Default **0.5**; at speed 1 the sound stays as recorded at any GRIT. Harmonics-to-noise ratio of a held note at 0.1x
+with 60 ms segments: 43 dB at GRIT 0, 19 dB at 0.5, about 0 dB at 1.
+
 ## 6. The interface
 
 1-bit classic Macintosh style, the same as SQRT machine: black ink on white paper, Chicago font
@@ -467,7 +498,7 @@ keeping its proportions.
   - The DMA blocks Paula is playing are **inverted**, like a selection; each channel's playheads are
     thin lines.
   - Grain: the part read by each grain is inverted (at least 3 pixels), with the read head as a white line.
-- **RATE Hz** is a number box like BITS and ROOT (drag up and down, wheel, double-click goes back to
+- **RATE Hz** is a number box like ROOT (drag up and down, wheel, double-click goes back to
   24803 Hz); the tooltip says which ProTracker note each rate corresponds to.
 - **GENERATE**: the triangle below the panels opens and closes the sequencer (see section 4); on the right the line
   says whether it is on, steps, rate and temperature, and what is under the mouse in the grid. When on, the panel
@@ -481,8 +512,22 @@ keeping its proportions.
 
 - Notes only from the **ProTracker 2.3 period table** with its 16 finetunes (−8..+7). The *Root key* plays the sample
   at its sampling note. **PITCH** (−24..+24 semitones, Pitch panel) shifts everything by whole semitones on the
-  same table, chops included. Above B-3 the period stays at 113; below C-1 the period doubles for every
-  octave, so the keyboard keeps going down (no longer an option).
+  same table, chops included. Below C-1 the period doubles for every octave, so the keyboard keeps going
+  down (no longer an option).
+- **Above B-3** (0.10): up to 0.9 the period stayed at 113 and the note stopped rising. ProTracker's B-3 is the DMA
+  limit (one word per video line), so where it falls depends on the sample rate: at 8287 Hz (C-2) it is 23 semitones
+  above the ROOT, at 24803 Hz (G-3, the default) only 4. Now from B-3 up the note uses an **octave copy**: Paula reads
+  one byte every 2^k (SKIP k: the pointer advances 2^k words on every fetch, LEN still counts the sample's words) at
+  the period of the octave below, between 120 (A#-3) and 226 (B-2), so DMA keeps up and the note is in tune with the
+  table (within 1 cent in the tests, up to ROOT+48). This is what replayers did with multi-octave instruments
+  (OctaMED). With *Input filter* **Clean** every octave has its own filtered copy (cascaded ~80 dB half-band, computed
+  at load time like the rest): a partial at 10.5 kHz played one octave above B-3 leaves an alias at −73 dB; with
+  **Raw** bytes are simply skipped (alias at −3 dB, the "dirty" sound of unfiltered samplers). It also applies to
+  stretch (Hard and Smooth: SKIP on the channel; Grain: the mixer advances 2^k bytes per grain). In the channel display
+  `AUDxPER` is the real period (120..226).
+- **HOLD** (0.10, button above the waveform, parameter *Hold*): with HOLD on, released keys keep playing, as with the
+  sustain pedal; the same key pressed again restarts from the beginning instead of taking another voice (also with the
+  pedal). Switching HOLD off sends held notes into release (unless the pedal is down). GENERATE notes are not held.
 - **Pitch bend** is fixed at ±2 semitones, rounded to integer periods and updated on the tick: you hear it in steps.
 - Control happens on the fixed 50 Hz **tick** (PAL VBlank), as in ProTracker.
 - **Volume envelope** ADSR in seconds, written into `AUDxVOL` as an integer 0..64 on every tick.
@@ -528,14 +573,14 @@ For a universal Mac build add `-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"`.
 ## Parameters
 
 **Amiga**: Model (A500/A1200, default A1200), LED filter, Voices (1..4, default 1), Output gain.
-**Sample**: Sampling rate (12 notes, default 24803 Hz), Input filter (Clean/Raw), Bits, Root key, Play mode (Normal/Chop),
-Start, Loop, Ping-pong loop, Loop start, End (where the sample stops, and the loop end), Reverse.
+**Sample**: Sampling rate (12 notes, default 24803 Hz), Input filter (Clean/Raw), Format (Paula 8-bit / S950 12-bit), Root key, Play mode (Normal/Chop),
+Hold, Start, Loop, Ping-pong loop, Loop start, End (where the sample stops, and the loop end), Reverse.
 **Chops**: Affect (Group/Single), Chop mode (Auto/Regular/Manual), Regular steps (8/16/32), Auto threshold
 (dB), Auto sensitivity.
 **Pitch**: Finetune, Pitch (semitones; the root key is in the Sample group).
 **Volume envelope**: Note length (Gate/One shot), Attack, Decay, Sustain, Release, Velocity.
 **Time stretch**: Stretch on, Stretch mode (Hard/Smooth/Grain), Speed (0..1x), Grain / segment length (default 50 ms), Grains,
-Spray, Cursor direction.
+Spray, Cursor direction, Hard grit (0..1, default 0.5).
 **S950 filter**: Cutoff, Resonance (extra), Key track, Velocity > cutoff.
 **Generate**: Generate on, Temperature (0..1, default 0.3), Steps (8/16/32/64, default 64), Rate (1/8, 1/16, 1/32,
 default 1/16), Pitch chance (0.2), Pitch range (1..24 semitones, 12), Stretch chance (0.2), Stretch speed (0.50x),

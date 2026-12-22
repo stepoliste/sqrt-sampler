@@ -25,6 +25,7 @@ SamplerEngine::SamplerEngine()
 {
     for (int c = 0; c < 4; ++c) paula_[size_t(c)].init(c, &SamplerEngine::irqTrampoline, this);
     chip_.assign(kChipRamBytes, 0);
+    chipLo_.assign(kChipRamBytes, 0);
     mixBase_ = uint32_t((kChipRamBytes - 4 * 2 * kMixWords * 2) / 2);
     for (auto& ch : paula_) ch.setMemory(chip_.data(), uint32_t(kChipRamBytes / 2));
 }
@@ -105,9 +106,12 @@ void SamplerEngine::setSample(std::shared_ptr<const AmigaSample> s, bool keepVoi
 
     sample_ = std::move(s);
     std::memset(chip_.data(), 0, size_t(mixBase_) * 2);
+    if (fine_) std::memset(chipLo_.data(), 0, chipLo_.size());
+    fine_ = sample_ && sample_->bits == 12 && sample_->lo.size() == sample_->data.size();
     if (sample_) {
         const size_t n = std::min(sample_->data.size(), size_t(mixBase_) * 2);
         std::memcpy(chip_.data(), sample_->data.data(), n);
+        if (fine_) std::memcpy(chipLo_.data(), sample_->lo.data(), n);
         sampleWords_ = uint32_t(n / 2);
         sampleRate_ = sample_->rate;
         // a reversed copy right after it, for reverse and ping-pong (Paula only reads forwards)
@@ -115,6 +119,8 @@ void SamplerEngine::setSample(std::shared_ptr<const AmigaSample> s, bool keepVoi
         revOk_ = size_t(sampleWords_) * 4 <= size_t(mixBase_) * 2;
         if (revOk_)
             for (size_t i = 0; i < n; ++i) chip_[size_t(revBase_) * 2 + i] = chip_[n - 1 - i];
+        if (revOk_ && fine_)
+            for (size_t i = 0; i < n; ++i) chipLo_[size_t(revBase_) * 2 + i] = chipLo_[n - 1 - i];
         // the note the sample was taken at (nearest ProTracker period, finetune 0)
         int best = 12, bestD = INT32_MAX;
         for (int i = 0; i < kPTNotes; ++i) {
@@ -125,6 +131,7 @@ void SamplerEngine::setSample(std::shared_ptr<const AmigaSample> s, bool keepVoi
     } else {
         sampleWords_ = 2;
     }
+    setOctaveMemory();
 
     // carried voices: same place, same pitch (the period follows the new sampling note)
     const double ratio = double(sampleWords_) / double(std::max<uint32_t>(2, oldWords));
@@ -141,15 +148,30 @@ void SamplerEngine::setSample(std::shared_ptr<const AmigaSample> s, bool keepVoi
         const Region r = regionOf(v);
         v.srcPos = std::clamp(frac[size_t(vi)] * double(sampleWords_) * 2.0, double(r.start) * 2.0, double(r.end) * 2.0 - 2.0);
         if (v.rev && !v.stretch) v.srcPos = std::max(v.srcPos, double(r.first) * 2.0 + 2.0);
-        const int per = writtenPeriod(noteToPeriod(v.trigger ? p_.rootKey : v.note, v.pitch));
         for (int ch : { v.chA, v.chB }) {
             if (ch < 0) continue;
             paula_[size_t(ch)].dmaOff();
             ctl_[size_t(ch)] = ChanCtl{};
             ctl_[size_t(ch)].voice = vi;
-            paula_[size_t(ch)].writePER(per);
         }
-        startVoice(v);
+        startVoice(v);                // the period follows the new sampling note
+    }
+}
+
+void SamplerEngine::setOctaveMemory()
+{
+    for (auto& ch : paula_) ch.setLowBits(fine_ ? chipLo_.data() : nullptr);
+    // the octave copies of the sample (same addresses as the sample and its reversed copy)
+    for (int k = 1; k <= PaulaChannel::kMaxSkip; ++k) {
+        const int8_t* m = nullptr;
+        const uint8_t* lo = nullptr;
+        uint32_t words = 0;
+        if (sample_ && k <= AmigaSample::kOctaves) {
+            const auto& o = sample_->octave[k - 1];
+            if (o.size() >= size_t(sampleWords_) * 4) { m = o.data(); words = uint32_t(o.size() / 2); }
+            if (m && fine_ && sample_->octaveLo[k - 1].size() == o.size()) lo = sample_->octaveLo[k - 1].data();
+        }
+        for (auto& ch : paula_) ch.setOctaveMemory(k, m, words, lo);
     }
 }
 
@@ -299,7 +321,10 @@ void SamplerEngine::latch(int ch, const Block& b, WinMode mode)
 
 double SamplerEngine::blockSeconds(int ch, uint32_t words) const
 {
-    return double(words) * 2.0 * double(paula_[size_t(ch)].period()) / clockHz(p_.clock);
+    // with SKIP k the channel fetches whole groups of 2^k words
+    const auto& P = paula_[size_t(ch)];
+    const uint32_t step = 1u << P.skip();
+    return double((words + step - 1) / step) * 2.0 * double(P.period()) / clockHz(p_.clock);
 }
 
 double SamplerEngine::srcByteAt(int ch, double t) const
@@ -328,12 +353,12 @@ double SamplerEngine::srcByteAt(int ch, double t) const
 // than short segments. In silence nothing is searched, and when the natural
 // continuation is (nearly) as good as the best match it is kept, so at speed 1
 // the playback stays exactly as recorded.
-uint32_t SamplerEngine::alignSplice(uint32_t target, double refByte, uint32_t areaLo, uint32_t areaHi, bool junction) const
+uint32_t SamplerEngine::alignSplice(uint32_t target, double refByte, uint32_t areaLo, uint32_t areaHi, bool junction, double searchSec) const
 {
     const int32_t chipBytes = int32_t(chip_.size());
     const int32_t ref = int32_t(std::lround(refByte));      // may be odd: the partner plays any byte
     const int L = std::clamp(int(0.012 * sampleRate_), 32, 512);                       // bytes compared
-    const uint32_t W = uint32_t(0.020 * sampleRate_ * 0.5) + 1;                        // words searched each way
+    const uint32_t W = uint32_t(searchSec * sampleRate_ * 0.5) + 1;                    // words searched each way
     if (ref < 2 || ref + L > int32_t(mixBase_) * 2) return target;
     const uint32_t lo = std::max<uint32_t>(areaLo, target > W ? target - W : 0);
     const uint32_t hiEnd = areaHi > areaLo + 1 ? areaHi - 1 : areaLo;
@@ -365,11 +390,21 @@ uint32_t SamplerEngine::alignSplice(uint32_t target, double refByte, uint32_t ar
         if (D < bestD) { bestD = D; best = c; }
     }
     if (natIn && natD <= bestD + bestD / 8 + L) return nat;
+    if (!natIn && searchSec < 0.019 && junction) {
+        // GRIT: a narrow search cannot reach the next waveform period; at speed (nearly) 1
+        // the natural continuation is just outside it, so look at it too
+        const uint32_t natW = uint32_t(std::lround(refByte * 0.5));
+        if (natW >= areaLo && natW + 1 < areaHi && (natW > target ? natW - target : target - natW) <= 2 * W) {
+            const int d = amdf(natW, INT32_MAX);
+            if (d <= bestD + bestD / 8 + L) return natW;
+        }
+    }
     if (!junction || junctionStep(best, refByte, 8) <= 2) return best;     // already continuous
     // One channel (Hard) and the best match would still jump: among the words that match about
     // as well, take the one whose first bytes continue the last byte played (value and slope).
     // Like putting a loop point on a zero crossing that goes the same way.
     const int limit = bestD + bestD / 4 + L;
+    const bool narrow = searchSec < 0.002;        // GRIT near 1: only the junction counts
     auto jcost = [&](uint32_t c) {
         const int8_t* q = d + 2 * size_t(c);
         const int a0 = int(q[0]) - int(r[0]), a1 = int(q[1]) - int(r[1]), a2 = int(q[2]) - int(r[2]);
@@ -380,7 +415,7 @@ uint32_t SamplerEngine::alignSplice(uint32_t target, double refByte, uint32_t ar
     for (uint32_t c = lo; c <= hi; ++c) {
         const int J = jcost(c);
         if (J >= bestJ) continue;
-        if (amdf(c, limit) < limit) { bestJ = J; pick = c; }
+        if (narrow || amdf(c, limit) < limit) { bestJ = J; pick = c; }
     }
     return pick;
 }
@@ -628,6 +663,16 @@ void SamplerEngine::mixGrains(Voice& v, int ch, int half, double cursorNow)
     grainSpan(v, r, lo, hi);
     int8_t* dst = chip_.data() + size_t(mixHalfWord(ch, half)) * 2;
     const int bytes = int(kMixWords) * 2;
+    // notes above B-3: each grain steps 2^k bytes per mixed byte, through the octave copy
+    // (the mixer does the skipping, the channel plays the buffer at a period in range)
+    const int step = 1 << std::clamp(v.grainSkip, 0, AmigaSample::kOctaves);
+    const int8_t* src = chip_.data();
+    const uint8_t* srcLo = fine_ ? chipLo_.data() : nullptr;
+    if (v.grainSkip > 0 && sample_ && sample_->octave[v.grainSkip - 1].size() >= size_t(hi)) {
+        src = sample_->octave[v.grainSkip - 1].data();
+        srcLo = (fine_ && sample_->octaveLo[v.grainSkip - 1].size() >= size_t(hi)) ? sample_->octaveLo[v.grainSkip - 1].data() : nullptr;
+    }
+    uint8_t* dstLo = chipLo_.data() + size_t(mixHalfWord(ch, half)) * 2;
     for (int i = 0; i < bytes; ++i) {
         // grains that ended start again first, so that every grain is at the same
         // moment when the new ones are placed and aligned
@@ -655,13 +700,21 @@ void SamplerEngine::mixGrains(Voice& v, int ch, int half, double cursorNow)
             Grain& g = v.grains[size_t(k)];
             if (!g.active) continue;
             const int32_t idx = g.pos + g.age;
-            const int s = (idx >= lo && idx < hi) ? chip_[size_t(idx)] : 0;
+            int s = (idx >= lo && idx < hi) ? src[size_t(idx)] : 0;
+            if (fine_) s = s * 16 + ((idx >= lo && idx < hi && srcLo) ? (srcLo[size_t(idx)] & 15) : 0);   // 12 bit
             acc += s * kHann.w[(g.age * 256) / g.len];
-            if (++g.age >= g.len) g.active = false;   // starts again on the next byte (if k < N)
+            g.age += step;
+            if (g.age >= g.len) g.active = false;     // starts again on the next byte (if k < N)
         }
         const int q = acc * 2;
         int out = q >= 0 ? q / div : -((-q + div - 1) / div);
-        dst[i] = int8_t(std::clamp(out, -128, 127));
+        if (fine_) {                                  // S950: a 12-bit mix, stored as byte + low 4 bits
+            out = std::clamp(out, -2048, 2047);
+            dst[i] = int8_t(out >> 4);
+            dstLo[i] = uint8_t(out & 15);
+        } else {
+            dst[i] = int8_t(std::clamp(out, -128, 127));
+        }
     }
 }
 
@@ -712,7 +765,7 @@ void SamplerEngine::onIrq(int ch)
     if (v.stretch) {
         // the CPU writes one block ahead: pick the segment where the read head
         // will be when this block has finished
-        const double blockSecs = double(P.blockLen()) * 2.0 * double(P.period()) / clockHz(p_.clock);
+        const double blockSecs = blockSeconds(ch, P.blockLen());
         Voice ahead;
         ahead.smode = v.smode; ahead.trigger = v.trigger; ahead.slice = v.slice; ahead.rev = v.rev;
         ahead.srcPos = srcNow; ahead.dir = v.dir;
@@ -730,7 +783,10 @@ void SamplerEngine::onIrq(int ch)
                 const bool rev = inRevCopy(b.lc);
                 const uint32_t lo = rev ? revWord(r.end) : r.start;
                 const uint32_t hi = rev ? revWord(r.loop ? r.loopStart : r.first) : r.end;
-                b.lc = alignSplice(b.lc, ref, lo, hi, !v.paired);
+                // Hard: GRIT narrows the search from +-20 ms (period-matched, clean) down to
+                // +-0.6 ms (the read head's fixed grid, Akai style)
+                const double g = v.paired ? 0.0 : std::clamp(double(p_.hardGrit), 0.0, 1.0);
+                b.lc = alignSplice(b.lc, ref, lo, hi, !v.paired, 0.0006 + 0.0194 * (1.0 - g) * (1.0 - g));
                 b.len = std::max<uint32_t>(1, std::min<uint32_t>(grainWords(v), hi - b.lc));
             }
             bool dip = false;
@@ -741,7 +797,7 @@ void SamplerEngine::onIrq(int ch)
                 // no word continues the waveform here: the Copper list takes AUDxVOL down over the
                 // last ~1.5 ms of this block and up again over the first ~1.5 ms of the next, so
                 // the jump happens at volume 0 instead of clicking
-                const double secPerByte = double(P.period()) / clockHz(p_.clock);
+                const double secPerByte = P.periodPerSourceByte() / clockHz(p_.clock);
                 const double fadeBytes = 0.0015 / secPerByte;
                 c.cur.fout = std::min(0.5, fadeBytes / std::max(2.0, double(P.blockLen()) * 2.0));
                 c.pending.fin = std::min(0.5, fadeBytes / std::max(2.0, double(b.len) * 2.0));
@@ -756,36 +812,67 @@ void SamplerEngine::onIrq(int ch)
 
 // ------------------------------------------------------------------- pitch
 
-int SamplerEngine::noteToPeriod(int note, int pitch) const
+namespace {
+// Paula's DMA delivers one word per scanline (227 CCK): a period under ~114 cannot be fed
+// and ProTracker's B-3 (113) already plays a little flat, repeating words. So from B-3 up
+// a note plays from an octave copy (SKIP k) at period x 2^k, always 120 (A#-3) or more.
+constexpr int kSkipBelow = 120;
+}
+
+SamplerEngine::ChanPitch SamplerEngine::noteToPeriod(int note, int pitch) const
 {
     const int ft = std::clamp(p_.finetune, -8, 7);
     const int sn = std::clamp(sampleNote_, 0, kPTNotes - 1);
     const int semis = note - p_.rootKey + pitch;
     const int16_t* row = kPTPeriods[ft + 8];
-    int per;
+    ChanPitch c;
     if (p_.pitchMode == PitchMode::ProTracker) {
-        int idx = sn + semis;
-        if (idx >= kPTNotes) idx = kPTNotes - 1;            // B-3 is as high as PT goes
-        if (idx >= 0) per = row[idx];
-        else if (p_.rangeMode == RangeMode::Clamp) per = row[0];
+        const int idx = sn + semis;
+        if (idx >= kPTNotes - 1) {
+            // B-3 and up: B-2 .. A#-3 of the table again, one octave copy up per octave
+            // (B-3 = B-2's period 226 with SKIP 1, C-4 = C-3's 214 with SKIP 1, and so on)
+            const int oct = std::min((idx - 23) / 12, PaulaChannel::kMaxSkip);
+            c.per = row[std::min(idx - 12 * oct, kPTNotes - 1)];
+            c.skip = oct;
+        } else if (idx >= 0) c.per = row[idx];
+        else if (p_.rangeMode == RangeMode::Clamp) c.per = row[0];
         else {
             const int oct = (-idx + 11) / 12;
-            per = int(row[idx + 12 * oct]) << oct;             // octaves below C-1: double the period
+            c.per = int(row[idx + 12 * oct]) << oct;           // octaves below C-1: double the period
         }
     } else {
         const double base = kPTPeriods[8][sn];
         double x = base * std::pow(2.0, -(double(semis) + ft / 8.0) / 12.0);
         if (p_.rangeMode == RangeMode::Clamp) x = std::min(x, double(row[0]));
-        per = int(std::lround(x));
+        while (x < kSkipBelow - 0.5 && c.skip < PaulaChannel::kMaxSkip) { x *= 2.0; ++c.skip; }
+        c.per = int(std::lround(x));
     }
-    return clampPeriod(per);
+    c.per = clampPeriod(c.per);
+    return c;
 }
 
-int SamplerEngine::writtenPeriod(int basePeriod) const
+SamplerEngine::ChanPitch SamplerEngine::writtenPeriod(ChanPitch base) const
 {
     // the pitch wheel (+-2 semitones) is applied as a whole-number period, per tick
-    if (bend_ == 0.0f) return basePeriod;
-    return clampPeriod(int(std::lround(double(basePeriod) * std::pow(2.0, -2.0 * double(bend_) / 12.0))));
+    if (bend_ == 0.0f) return base;
+    double x = double(base.per) * std::pow(2.0, -2.0 * double(bend_) / 12.0);
+    ChanPitch c { 0, base.skip };
+    while (x < kSkipBelow - 0.5 && c.skip < PaulaChannel::kMaxSkip) { x *= 2.0; ++c.skip; }   // bent over B-3
+    while (c.skip > 0 && x >= 2.0 * kSkipBelow) { x *= 0.5; --c.skip; }                         // back under it
+    c.per = clampPeriod(int(std::lround(x)));
+    return c;
+}
+
+void SamplerEngine::applyPitch(Voice& v)
+{
+    const ChanPitch c = writtenPeriod(noteToPeriod(v.trigger ? p_.rootKey : v.note, v.pitch));
+    const bool grain = v.stretch && v.smode == StretchMode::Grain;
+    v.grainSkip = grain ? c.skip : 0;                // grains: the mixer skips, not the DMA
+    for (int ch : { v.chA, v.chB }) {
+        if (ch < 0) continue;
+        paula_[size_t(ch)].writePER(c.per);
+        paula_[size_t(ch)].writeSkip(grain ? 0 : c.skip);
+    }
 }
 
 // --------------------------------------------------------------- envelopes
@@ -829,9 +916,7 @@ void SamplerEngine::doTick()
         advanceEnv(v, dt);
         if (v.stage == Stage::Off) { killVoice(vi); continue; }
         v.env64 = int(std::lround(v.vel64 * v.level));
-        const int per = writtenPeriod(noteToPeriod(v.trigger ? p_.rootKey : v.note, v.pitch));
-        paula_[size_t(v.chA)].writePER(per);
-        if (v.paired && v.chB >= 0) paula_[size_t(v.chB)].writePER(per);
+        applyPitch(v);
         if (!v.paired) paula_[size_t(v.chA)].writeVOL(int(std::lround(v.env64 * windowWeight(v.chA))));
         updateFilter(v);
     }
@@ -961,6 +1046,7 @@ void SamplerEngine::setStretch(Voice& v, bool on)
     }
     if (v.smode == StretchMode::Grain) {
         // back to plain playback from the cursor
+        applyPitch(v);                                // SKIP goes back to the channel
         const uint32_t w = uint32_t(v.srcPos * 0.5);
         startChannel(v.chA, normalBlock(v, v.rev ? revWord(w) : w, v.rev), WinMode::Full);
         return;
@@ -985,6 +1071,7 @@ void SamplerEngine::setStretch(Voice& v, bool on)
 void SamplerEngine::startVoice(Voice& v)
 {
     // start the channel(s) from v.srcPos: plain playback, or the first stretch blocks
+    applyPitch(v);
     const int G = int(grainWords(v));
     if (!v.stretch) {
         const uint32_t w = uint32_t(v.srcPos * 0.5);
@@ -1023,6 +1110,11 @@ void SamplerEngine::noteOn(int note, int velocity, const NoteOptions& opt)
         sliceIdx = idx;
     }
 
+    // HOLD: the same key again starts the note over instead of piling up voices
+    if (!seq)
+        for (auto& h : voices_)
+            if (h.active && h.held && !h.released && !h.seq && h.note == note) releaseVoice(h);
+
     const int vi = allocate();
     Voice& v = voices_[size_t(vi)];
     v.active = true; v.released = false; v.held = false; v.finished = false; v.ended = false;
@@ -1045,12 +1137,10 @@ void SamplerEngine::noteOn(int note, int velocity, const NoteOptions& opt)
     v.filter.reset();
     updateFilter(v);
 
-    const int per = writtenPeriod(noteToPeriod(trigger ? p_.rootKey : note, v.pitch));
     for (int ch : { v.chA, v.chB }) {
         if (ch < 0) continue;
         ctl_[size_t(ch)] = ChanCtl{};
         ctl_[size_t(ch)].voice = vi;
-        paula_[size_t(ch)].writePER(per);
     }
     paula_[size_t(v.chA)].writeVOL(v.env64);
     if (v.chB >= 0) paula_[size_t(v.chB)].writeVOL(0);
@@ -1067,7 +1157,7 @@ void SamplerEngine::noteOff(int note)
     if (p_.oneShot) return;                       // one shot: plays to the end
     for (auto& v : voices_) {
         if (!v.active || v.released || v.note != note) continue;
-        if (pedal_) { v.held = true; continue; }
+        if (pedal_ || (hold_ && !v.seq)) { v.held = true; continue; }
         releaseVoice(v);
     }
 }
@@ -1075,7 +1165,16 @@ void SamplerEngine::noteOff(int note)
 void SamplerEngine::sustainPedal(bool down)
 {
     pedal_ = down;
-    if (down) return;
+    if (down || hold_) return;
+    for (auto& v : voices_)
+        if (v.active && v.held && !v.released) releaseVoice(v);
+}
+
+void SamplerEngine::setHold(bool on)
+{
+    if (on == hold_) return;
+    hold_ = on;
+    if (on || pedal_) return;
     for (auto& v : voices_)
         if (v.active && v.held && !v.released) releaseVoice(v);
 }
